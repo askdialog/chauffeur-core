@@ -2,7 +2,7 @@
 
 import type { Forge, RepoSetting } from "@chauffeur/protocol";
 import { Plus, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type ForgeAccount, forgeText } from "@/lib/essentials";
 import { forgeName } from "@/lib/forge";
 import { plural } from "@/lib/reviews";
@@ -13,6 +13,8 @@ import { refreshGitlab, useGitlabStatus } from "@/state/gitlab";
 import { useRepoCatalog } from "@/state/repos";
 import { GithubSetup } from "../GithubSetup";
 import { GitlabSetup } from "../GitlabSetup";
+import { AddButton, RepoChip } from "../CreateWorkspaceDialog";
+import { RepoPopover } from "../RepoPicker";
 import { RepoOrder } from "../RepoOrder";
 import { Button, cx, Field, IconButton, inputClass } from "../ui";
 import { Choice, NumberControl, OpenPanel, Row, Switch, TextControl, useSettings } from "./Row";
@@ -94,10 +96,32 @@ function DefaultRepos() {
 
 function DefaultReposPanel() {
   const { now, update, busy } = useSettings();
-  const { repos } = useRepoCatalog("all");
+  const [picking, setPicking] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const kept = now.settings.workspaces.default_repos;
+  // A pick shows at once: the next one starts from it, before the daemon has answered.
+  const [repos, setRepos] = useState(kept);
+  useEffect(() => {
+    if (!busy) setRepos(kept);
+  }, [kept, busy]);
+  const toggle = (repo: string) => {
+    const picked = repos.includes(repo);
+    const changed = (list: string[]) => [...list.filter((other) => other !== repo), ...(picked ? [] : [repo])];
+    setRepos(changed);
+    // From what the daemon holds then: another window may have changed it.
+    void update(({ workspaces }) => ({ workspaces: { default_repos: changed(workspaces.default_repos) } }));
+  };
   return (
-    <ListEditor values={now.settings.workspaces.default_repos} suggestions={(repos ?? []).map((repo) => repo.key)} label="Add a repo" placeholder="Add a repo…"
-      disabled={busy} onChange={(default_repos) => void update({ workspaces: { default_repos } })} />
+    <div className="flex flex-wrap items-center gap-1.5">
+      {repos.map((repo) => <RepoChip key={repo} name={repo} onRemove={() => toggle(repo)} />)}
+      <AddButton ref={button} open={picking} onClick={() => setPicking(!picking)} testId="add-default-repo">Add repo</AddButton>
+      {picking && (
+        <RepoPopover anchor={button} selection={repos} allowCreate={false} onToggle={toggle} onClose={() => {
+          setPicking(false);
+          button.current?.focus();
+        }} />
+      )}
+    </div>
   );
 }
 
@@ -222,10 +246,9 @@ function Snapshots() {
   );
 }
 
-/** Chips with a remove button, and a field (with suggestions) to add one. */
-function ListEditor({ values, suggestions = [], label, placeholder, disabled, mono = false, onChange }: {
+/** Chips with a remove button, and a field to add one. */
+function ListEditor({ values, label, placeholder, disabled, mono = false, onChange }: {
   values: string[];
-  suggestions?: string[];
   label: string;
   placeholder: string;
   disabled: boolean;
@@ -239,7 +262,6 @@ function ListEditor({ values, suggestions = [], label, placeholder, disabled, mo
     setDraft("");
     if (!values.includes(value)) onChange([...values, value]);
   };
-  const others = suggestions.filter((suggestion) => !values.includes(suggestion));
   return (
     <div className="space-y-2" data-testid="list-editor">
       <div className="flex flex-wrap gap-1.5">
@@ -260,13 +282,8 @@ function ListEditor({ values, suggestions = [], label, placeholder, disabled, mo
           add();
         }}
       >
-        <input value={draft} onChange={(event) => setDraft(event.target.value)} list={others.length ? "list-editor-suggestions" : undefined} aria-label={label}
+        <input value={draft} onChange={(event) => setDraft(event.target.value)} aria-label={label}
           placeholder={placeholder} spellCheck={false} className={cx(inputClass, mono && "font-mono")} data-testid="list-editor-input" />
-        {others.length > 0 && (
-          <datalist id="list-editor-suggestions">
-            {others.map((other) => <option key={other} value={other} />)}
-          </datalist>
-        )}
         <Button type="submit" disabled={disabled || !draft.trim()}>
           <Plus size={12} /> Add
         </Button>

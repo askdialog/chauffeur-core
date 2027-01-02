@@ -9,7 +9,7 @@ import { coverWindow } from "@/lib/windowCover";
 import { useExtensionMembers } from "@/extensions";
 import { client, goToMember, goToWorkspace, openFile, openSearchMatch, openSwitcher, orderedWorkspaces, useApp } from "@/state/app";
 import { SearchByMeaningRow, useSearchStatus } from "./SearchByMeaning";
-import { cx, StatusDot } from "./ui";
+import { cx, Select, StatusDot } from "./ui";
 
 /** While search by meaning starts, the search is asked again this often, this many times. */
 const STARTING_RETRY_MS = 1200;
@@ -123,7 +123,11 @@ function SwitcherPanel() {
   useEffect(() => {
     document.querySelector('[data-switcher-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [index]);
-  const choose = <K extends keyof SearchChoices>(name: K, value: SearchChoices[K]) => setChoices((c) => ({ ...c, [name]: value }));
+  const choose = <K extends keyof SearchChoices>(name: K, value: SearchChoices[K]) => {
+    setChoices((c) => ({ ...c, [name]: value }));
+    // Back to what is typed and its results, not to the filter's button.
+    input.current?.focus();
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-[14vh]" onMouseDown={() => openSwitcher(false)}>
@@ -265,14 +269,13 @@ function HitRow({ hit, workspace, selected, onHover, onPick }: { hit: SearchHit;
 function Choice<V extends string>({ label, value, options, onChange }: { label: string; value: V; options: [V, string][]; onChange: (value: V) => void }) {
   const narrowed = value !== options[0]?.[0];
   return (
-    <select
-      aria-label={label}
+    <Select
+      title={label}
       value={value}
-      onChange={(e) => onChange(options.find(([id]) => id === e.target.value)?.[0] ?? value)}
-      className={cx("h-6 rounded border bg-panel px-1.5 text-[11.5px] focus:outline-none", narrowed ? "border-accent/60 text-fg" : "border-line text-muted")}
-    >
-      {options.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-    </select>
+      options={options.map(([id, name]) => ({ value: id, label: name }))}
+      onChange={onChange}
+      className={cx("border bg-panel !text-[11.5px]", narrowed ? "border-accent/60 !text-fg" : "border-line")}
+    />
   );
 }
 

@@ -10,6 +10,7 @@ const luna = { ...sol, model: "luna" };
 const nova = { ...sol, model: "nova" };
 const exception = '[aria-label="Parent exception 1"]';
 const save = '[data-testid="save-model"]';
+const model = '[data-testid="model-field"]';
 
 /** Settings, at the setting `link` names. */
 async function setup(dom: DomTest, link: string, settings: Partial<AppSettings> = {}) {
@@ -23,24 +24,21 @@ async function setup(dom: DomTest, link: string, settings: Partial<AppSettings> 
 }
 
 async function choose(selector: string, text: string, index = 0) {
-  const select = document.querySelectorAll<HTMLSelectElement>(selector)[index];
-  const option = Array.from(select.options).find((item) => item.textContent === text)!;
-  await act(async () => {
-    select.value = option.value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await act(async () => document.querySelectorAll<HTMLElement>(selector)[index].click());
+  const option = [...document.querySelectorAll<HTMLElement>("[data-popover] [role=option]")].find((item) => item.textContent === text)!;
+  await act(async () => option.click());
 }
 
 domTest("a new child rule saves only after the user picks both models", import.meta.path, async (dom) => {
   const { click } = dom;
   const daemon = await setup(dom, "child-model-switch");
-  await click('button[aria-expanded="false"]');
+  await click('button[aria-expanded="false"]:not([aria-haspopup])');
   await click('[data-testid="add-exception"]');
   const disabled = () => document.querySelector<HTMLButtonElement>(save)!.disabled;
   expect(disabled()).toBe(true);
-  await choose(`${exception} select`, "Codex · sol", 1);
+  await choose(`${exception} ${model}`, "Codex · sol", 1);
   expect(disabled()).toBe(true);
-  await choose(`${exception} select`, "Claude Code · All models");
+  await choose(`${exception} ${model}`, "Claude Code · All models");
   expect(disabled()).toBe(false);
   await click(save);
   expect(daemon.changes).toEqual([{ child_models: { enabled: true, rules: [
@@ -78,7 +76,7 @@ domTest("what a child's chat would say is previewed as the daemon words it", imp
 
 domTest("returning to new chats clears child options and fallbacks", import.meta.path, async (dom) => {
   const daemon = await setup(dom, "child-fast", { child_models: { enabled: true, default: luna, fallbacks: [nova], rules: [] } });
-  await choose("select", "Same as new chats · sol");
+  await choose(model, "Same as new chats · sol");
   await dom.click(save);
   expect(daemon.changes).toEqual([{ child_models: { enabled: true, rules: [] } }]);
 });

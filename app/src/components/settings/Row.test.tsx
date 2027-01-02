@@ -1,4 +1,4 @@
-import { expect } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import { act } from "react";
 import { deferred, domTest, press } from "@/test/dom";
 import { appSettings } from "@/test/settings";
@@ -60,4 +60,107 @@ domTest("a change under way takes the keyboard from no control, and the next one
   resolve();
   await dom.until(() => lines.every((line, i) => document.querySelector(line)?.getAttribute("aria-checked") === String(i === 1)));
   expect(daemon.changes).toEqual([{ prompt_suggestions: false }, { agent_browser: true }]);
+});
+
+domTest("a field's suggestions open in the app's own list: all of them, then those that hold what is typed", file, async (dom) => {
+  const daemon = await settingsWindow(dom, { link: "font-code", settings: appSettings({ appearance: { ...appearance, code_font: "Menlo" } }) });
+  const font = '[data-testid="font-code"]';
+  const offered = () => options().map((option) => option.textContent);
+  await dom.click(font);
+  expect(offered().length).toBe(8);
+  await dom.fill(font, "geist");
+  expect(offered()).toEqual(["Geist Mono"]);
+  await press("Escape");
+  expect([offered(), !!document.querySelector('[role="dialog"]'), daemon.changes]).toEqual([[], true, []]);
+  await press("ArrowDown");
+  await press("Enter");
+  expect([offered(), document.querySelector<HTMLInputElement>(font)?.value]).toEqual([[], "Geist Mono"]);
+  // Another font than those is as good, and Enter keeps it as typed.
+  await dom.fill(font, "Mono");
+  await press("Enter");
+  expect(daemon.changes).toEqual(["Geist Mono", "Mono"].map((code_font) => ({ appearance: { code_font } })));
+});
+
+domTest("a suggestion clicked is saved once, the field keeping the keyboard", file, async (dom) => {
+  const daemon = await settingsWindow(dom, { link: "font-code" });
+  const field = document.querySelector<HTMLElement>('[data-testid="font-code"]')!;
+  field.focus();
+  await dom.click('[data-testid="font-code"]');
+  const fira = options().find((option) => option.textContent === "Fira Code")!;
+  const down = new window.MouseEvent("mousedown", { bubbles: true, cancelable: true });
+  await act(async () => void fira.dispatchEvent(down));
+  expect([down.defaultPrevented, options().length]).toEqual([true, 8]);
+  await act(async () => fira.click());
+  await act(async () => field.blur());
+  expect([daemon.changes, options()]).toEqual([[{ appearance: { code_font: "Fira Code" } }], []]);
+});
+
+domTest("what is typed while the daemon keeps a field stays, and the same text is not given twice", file, async (dom) => {
+  const daemon = await settingsWindow(dom, { link: "font-code" });
+  const font = '[data-testid="font-code"]';
+  const field = () => document.querySelector<HTMLInputElement>(font)!;
+  const slow = deferred<void>();
+  daemon.slow = slow.promise;
+  await act(async () => field().focus());
+  await dom.fill(font, "Menlo");
+  await press("Enter");
+  await act(async () => field().blur());
+  await act(async () => field().focus());
+  await dom.fill(font, "Menlo, Courier");
+  slow.resolve();
+  await dom.until(() => daemon.settings.appearance.code_font === "Menlo");
+  expect([daemon.changes.length, field().value]).toEqual([1, "Menlo, Courier"]);
+  await act(async () => field().blur());
+  await dom.until(() => daemon.settings.appearance.code_font === "Menlo, Courier");
+  // Changed elsewhere, here by the way back to the app's own: the field follows.
+  await dom.click('[data-testid="font-code-back"]');
+  await dom.until(() => field().value === "");
+  // The same text again is a change again, and so is going back before the daemon answered.
+  const later = deferred<void>();
+  daemon.slow = later.promise;
+  await act(async () => field().focus());
+  await dom.fill(font, "Menlo, Courier");
+  await act(async () => field().blur());
+  await act(async () => field().focus());
+  await dom.fill(font, "");
+  await act(async () => field().blur());
+  later.resolve();
+  await dom.until(() => daemon.changes.length === 5 && daemon.settings.appearance.code_font === "");
+  expect([daemon.changes.slice(3), field().value]).toEqual([["Menlo, Courier", ""].map((code_font) => ({ appearance: { code_font } })), ""]);
+});
+
+domTest("the arrows keep the suggestion they reach in sight, the mouse moves nothing", file, async (dom) => {
+  await settingsWindow(dom, { link: "font-code" });
+  await dom.click('[data-testid="font-code"]');
+  const seen: (string | null)[] = [];
+  spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) { seen.push(this.textContent); });
+  await press("ArrowUp");
+  await act(async () => void options()[2].dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true })));
+  await press("ArrowDown");
+  expect(seen).toEqual(["IBM Plex Mono", "Menlo"]);
+});
+
+domTest("a field shows the last text given while the daemon answers the others, and what is kept once one is refused", file, async (dom) => {
+  const daemon = await settingsWindow(dom, { link: "font-code" });
+  const field = () => document.querySelector<HTMLInputElement>('[data-testid="font-code"]')!;
+  const give = async (text: string) => {
+    await act(async () => field().focus());
+    await dom.fill('[data-testid="font-code"]', text);
+    await press("Enter");
+  };
+  const first = deferred<void>();
+  const second = deferred<void>();
+  daemon.slow = first.promise;
+  await give("Menlo");
+  await give("Fira Code");
+  daemon.slow = second.promise;
+  first.resolve();
+  await dom.until(() => daemon.changes.length === 2);
+  expect([daemon.settings.appearance.code_font, field().value]).toEqual(["Menlo", "Fira Code"]);
+  second.resolve();
+  await dom.until(() => daemon.settings.appearance.code_font === "Fira Code");
+  daemon.answers["settings.set"] = new Error("the disk is full");
+  await give("Courier");
+  await dom.until(() => field().value === "Fira Code");
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe("Could not change it: the disk is full");
 });

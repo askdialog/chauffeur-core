@@ -6,7 +6,7 @@ import { errorMessage } from "@/lib/rpc";
 import { client, rememberRepos } from "@/state/app";
 import { useGithubSource } from "@/state/github";
 import { useRepoCatalog } from "@/state/repos";
-import { Button, cx, inputClass } from "./ui";
+import { Button, cx, inputClass, Select, selectFieldClass } from "./ui";
 
 /**
  * The repo picker's "New repository" view: creates a repo on GitHub, with a README so that a
@@ -70,28 +70,21 @@ export function NewRepoForm({ initialName, onCancel, onCreated }: { initialName:
           </div>
         ) : (
           <>
-            <label className="block">
+            <div>
               <span className="mb-1 block text-[12px] font-medium text-muted">Name</span>
               <div className="flex items-center gap-1">
-                {/* Native: the app's Select opens its menu outside this popover, which a click
-                    there would close. */}
-                <select
-                  className={cx(inputClass, "max-w-[160px] shrink-0 pr-1")}
-                  style={{ width: "auto" }}
+                <Select
+                  title="Owner"
+                  className={cx(selectFieldClass, "!w-auto !max-w-[160px] shrink-0")}
                   value={chosenOwner}
-                  onChange={(e) => setOwner(e.target.value)}
-                  aria-label="Owner"
-                  data-testid="new-repo-owner"
-                >
-                  {owners.map((login) => (
-                    <option key={login} value={login}>
-                      {login}
-                    </option>
-                  ))}
-                </select>
+                  options={owners.map((login) => ({ value: login, label: login }))}
+                  onChange={setOwner}
+                  testId="new-repo-owner"
+                />
                 <span className="text-faint">/</span>
                 <input
                   data-autofocus
+                  aria-label="Name"
                   className={cx(inputClass, nameError && "border-danger/60")}
                   value={name}
                   onChange={(e) => setName(typedRepoName(e.target.value))}
@@ -102,7 +95,7 @@ export function NewRepoForm({ initialName, onCancel, onCreated }: { initialName:
                 />
               </div>
               {nameError && <span className="mt-1 block text-[11.5px] text-danger">{nameError}</span>}
-            </label>
+            </div>
             <label className="block">
               <span className="mb-1 flex items-baseline justify-between text-[12px] font-medium text-muted">
                 Description <span className="text-[11px] font-normal text-faint">optional</span>

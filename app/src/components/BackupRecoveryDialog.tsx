@@ -3,7 +3,7 @@ import type { BackupRecoveryPlan, WorkspaceInfo } from "@chauffeur/protocol";
 import { useEffect, useState } from "react";
 import { errorMessage } from "@/lib/rpc";
 import { client, toast } from "@/state/app";
-import { Button, Modal, Spinner } from "./ui";
+import { Button, Modal, Select, selectFieldClass, Spinner } from "./ui";
 
 export function BackupRecoveryDialog({ workspace, onClose }: { workspace: WorkspaceInfo; onClose: () => void }) {
   const french = navigator.language.startsWith("fr");
@@ -63,13 +63,12 @@ export function BackupRecoveryDialog({ workspace, onClose }: { workspace: Worksp
           <p className="text-fg">{plan.affected_workspaces.join(", ")}</p>
           <p>{french ? "Ses disques seront conservés pour récupérer manuellement du travail plus récent. Ils resteront facturés."
             : "Its disks will be kept to recover newer work manually. They will still cost storage."}</p>
-          <label className="block space-y-1">
+          <div className="space-y-1">
             <span>{french ? "Sauvegarde" : "Backup"}</span>
-            <select value={backup} disabled={busy} onChange={(e) => { setBackup(e.target.value); setConfirmed(false); }}
-              className="block w-full rounded border border-line bg-bg px-2 py-1 text-fg">
-              {plan.backups.map((b) => <option key={b.id} value={b.id}>{new Date(b.taken_at).toLocaleString()}</option>)}
-            </select>
-          </label>
+            <Select title={french ? "Sauvegarde" : "Backup"} className={selectFieldClass} value={backup} disabled={busy || !plan.backups.length}
+              options={plan.backups.map((b) => ({ value: b.id, label: new Date(b.taken_at).toLocaleString() }))}
+              onChange={(picked) => { setBackup(picked); setConfirmed(false); }} />
+          </div>
           {!plan.backups.length && <p>{french ? "Aucune sauvegarde trouvée dans le stockage." : "No backup found in storage."}</p>}
           <p className="text-attention">{french ? "Le travail plus récent peut être perdu. Les bases de données ne sont pas sauvegardées ; leur présence bloque cette restauration."
             : "Newer work may be lost. Databases are not backed up; workspaces declaring services cannot be recovered this way yet."}</p>

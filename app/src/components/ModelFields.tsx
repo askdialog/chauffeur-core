@@ -2,7 +2,7 @@ import type { AgentKind, AgentModels, LoadoutEntry } from "@chauffeur/protocol";
 import { ArrowDown, ArrowUp, X, Zap } from "lucide-react";
 import { AGENTS, AGENT_NAMES, effortLabel, findModel, modelName, modelsOf } from "@/lib/models";
 import { AgentIcon } from "./AgentIcon";
-import { IconButton, inputClass, Toggle } from "./ui";
+import { cx, IconButton, Select, selectFieldClass, Toggle } from "./ui";
 
 type Choice = { agent: AgentKind; model?: string };
 type Catalog = AgentModels[] | null;
@@ -35,17 +35,19 @@ export function ModelField({ label, parent, value, catalog, change, inherit }: {
   const matches = (c: Choice) => c.agent === value?.agent && c.model === value.model;
   // A retired model or an offline provider must not silently change a saved choice.
   if (value && !choices.some(matches)) choices.push(value);
+  const picked = choices.findIndex(matches);
+  const options = choices.map(({ agent, model }, i) => ({
+    value: String(i),
+    label: `${AGENT_NAMES[agent]} · ${model ? modelName(catalog, { agent, model }) : parent ? "All models" : "Agent default"}`,
+  }));
+  if (inherit) options.unshift({ value: "-1", label: inherit });
   return (
-    <label className="min-w-0 flex-1 text-[11.5px] text-muted">
+    <div className="min-w-0 flex-1 text-[11.5px] text-muted">
       {label}
-      <select className={inputClass + " mt-1 block !h-8"} value={choices.findIndex(matches)}
-        onChange={(e) => change(choices[Number(e.target.value)])}>
-        <option value={-1} disabled={!inherit}>{inherit ?? (parent ? "Choose an agent or model" : "Choose a model")}</option>
-        {choices.map(({ agent, model }, i) => (
-          <option key={i} value={i}>{AGENT_NAMES[agent]} · {model ? modelName(catalog, { agent, model }) : parent ? "All models" : "Agent default"}</option>
-        ))}
-      </select>
-    </label>
+      <Select title={label} className={cx(selectFieldClass, "mt-1 !h-8")} width={320} value={String(picked)} options={options}
+        shown={picked < 0 ? { label: inherit ?? (parent ? "Choose an agent or model" : "Choose a model") } : undefined}
+        onChange={(i) => change(choices[Number(i)])} testId="model-field" />
+    </div>
   );
 }
 
@@ -62,16 +64,16 @@ export function ModelOptions({ entry, catalog, change, prefix }: OptionsProps) {
   const efforts = model?.efforts ?? [];
   return (
     <>
-      <label className="text-[11.5px] text-muted">
+      <div className="text-[11.5px] text-muted">
         Reasoning effort
-        <select data-testid={prefix && prefix + "-effort"} aria-label={`Reasoning effort for ${name}`}
-          className={inputClass + " mt-1 block !h-8 !w-40 !px-1.5"} disabled={!efforts.length && !entry.effort}
-          value={entry.effort ?? ""} onChange={(e) => change({ ...entry, effort: e.target.value || undefined })}>
-          <option value="">{model?.default_effort ? `Default (${effortLabel(model.default_effort)})` : "Default"}</option>
-          {entry.effort && !efforts.includes(entry.effort) && <option value={entry.effort}>{effortLabel(entry.effort)}</option>}
-          {efforts.map((effort) => <option key={effort} value={effort}>{effortLabel(effort)}</option>)}
-        </select>
-      </label>
+        <Select testId={prefix && prefix + "-effort"} title={`Reasoning effort for ${name}`} className={cx(selectFieldClass, "mt-1 !h-8 !w-40")} width={180}
+          disabled={!efforts.length && !entry.effort} value={entry.effort ?? ""}
+          options={[
+            { value: "", label: model?.default_effort ? `Default (${effortLabel(model.default_effort)})` : "Default" },
+            ...(entry.effort && !efforts.includes(entry.effort) ? [entry.effort, ...efforts] : efforts).map((effort) => ({ value: effort, label: effortLabel(effort) })),
+          ]}
+          onChange={(effort) => change({ ...entry, effort: effort || undefined })} />
+      </div>
       <button type="button" className="flex h-8 items-center gap-1.5 rounded px-1 text-[12px] text-accent hover:bg-hover disabled:text-muted"
         aria-label={`Fast mode for ${name}`} role="switch" aria-checked={entry.fast} data-testid={prefix && prefix + "-fast"}
         title={model?.supports_fast ? "Faster responses, more usage" : "Fast mode is unavailable for this model"}

@@ -1086,7 +1086,7 @@ function SectionMenu({
 }
 
 /** A dashed "+" that opens a picker; solid while its picker is open. */
-function AddButton({
+export function AddButton({
   open,
   danger,
   testId,

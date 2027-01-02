@@ -1,6 +1,6 @@
 import type { RoutineSchedule } from "@chauffeur/protocol";
 import { DAYS } from "@/lib/routines";
-import { Button } from "../ui";
+import { Button, cx, Select, selectFieldClass } from "../ui";
 
 const field = "rounded border border-line bg-raised px-2 py-1 text-fg";
 
@@ -12,7 +12,7 @@ export function RoutineScheduleFields({
   change: (schedule: RoutineSchedule) => void;
 }) {
   const mode = schedule.every_minutes != null ? "minutes" : schedule.every_days != null ? "days" : "week";
-  function cadence(value: string) {
+  function cadence(value: typeof mode) {
     const times = schedule.times.length ? schedule.times : ["08:00"];
     if (value === "minutes") change({ every_minutes: 10, days: [], times: [] });
     else if (value === "days") {
@@ -27,14 +27,21 @@ export function RoutineScheduleFields({
   }
   return (
     <div className="flex flex-col items-start gap-2">
-      <label>
-        Repeat{" "}
-        <select autoFocus className={field} value={mode} onChange={(e) => cadence(e.target.value)}>
-          <option value="week">On selected days</option>
-          <option value="days">Every N days</option>
-          <option value="minutes">Every N minutes</option>
-        </select>
-      </label>
+      <div className="flex items-center gap-1.5">
+        Repeat
+        <Select
+          autoFocus
+          title="Repeat"
+          className={cx(selectFieldClass, "!w-auto !bg-raised")}
+          value={mode}
+          options={[
+            { value: "week", label: "On selected days" },
+            { value: "days", label: "Every N days" },
+            { value: "minutes", label: "Every N minutes" },
+          ]}
+          onChange={cadence}
+        />
+      </div>
       {mode === "minutes" ? (
         <label>
           Every{" "}

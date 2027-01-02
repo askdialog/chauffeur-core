@@ -33,8 +33,10 @@ domTest("a repo created from the picker's search is added to the new workspace, 
     await until(() => !!document.querySelector('[data-testid="create-repo-from-search"]'));
     await click('[data-testid="create-repo-from-search"]');
     expect(document.querySelector<HTMLInputElement>('[data-testid="new-repo-name"]')?.value).toBe("brand-new");
-    expect(document.querySelector<HTMLSelectElement>('[data-testid="new-repo-owner"]')?.value).toBe("tester");
-    expect([...document.querySelectorAll('[data-testid="new-repo-owner"] option')].map((option) => option.textContent)).toEqual(["tester", "acme"]);
+    expect(document.querySelector('[data-testid="new-repo-owner"]')?.textContent).toBe("tester");
+    await click('[data-testid="new-repo-owner"]');
+    expect([...document.querySelectorAll('[aria-label="Owner"] [role="option"]')].map((option) => option.textContent)).toEqual(["tester", "acme"]);
+    await click('[aria-label="Owner"] [data-value="tester"]');
     await click('[data-testid="new-repo-public"]');
     await click('[data-testid="new-repo-create"]');
     await until(() => !!document.querySelector('[data-testid="new-repo-error"]'));
