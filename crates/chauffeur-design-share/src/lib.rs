@@ -348,6 +348,8 @@ impl Service {
             .route("/v1/shares/{id}/preview", axum::routing::put(put_preview))
             .route("/w/{id}", get(page))
             .route("/assets/{*path}", get(asset))
+            // File and preview uploads read Body directly with their own limits.
+            .layer(axum::extract::DefaultBodyLimit::max(128 * 1024))
             .with_state(self.clone())
     }
 
@@ -1427,17 +1429,25 @@ async fn asset(State(service): State<Arc<Service>>, UrlPath(path): UrlPath<Strin
     let Some(media_type) = files::content_type(&file) else {
         return not_found();
     };
-    match tokio::fs::read(&file).await {
-        Ok(bytes) => (
-            [
-                (header::CONTENT_TYPE, media_type),
-                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-            ],
-            bytes,
-        )
-            .into_response(),
-        Err(_) => not_found(),
+    let Ok(file) = tokio::fs::File::open(file).await else {
+        return not_found();
+    };
+    let Ok(meta) = file.metadata().await else {
+        return not_found();
+    };
+    if !meta.is_file() {
+        return not_found();
     }
+    let length = meta.len().to_string();
+    (
+        [
+            (header::CONTENT_TYPE, media_type),
+            (header::CONTENT_LENGTH, length.as_str()),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file, 8192)),
+    )
+        .into_response()
 }
 
 /// Where the data lives: the SQLite file and the shares' files.
@@ -1503,6 +1513,36 @@ mod tests {
         };
         let service = Service::new(store::Store::open(&db).unwrap(), files, auth, config);
         (dir, service)
+    }
+
+    #[tokio::test]
+    async fn assets_stream_in_small_chunks_with_their_length_and_cache_policy() {
+        use futures_util::StreamExt;
+        let (dir, mut service) = service(Auth::InsecureDev);
+        Arc::get_mut(&mut service).unwrap().config.web_dir = Some(dir.path().into());
+        let assets = dir.path().join("assets");
+        std::fs::create_dir(&assets).unwrap();
+        let data = vec![42; 32_769];
+        std::fs::write(assets.join("page.js"), &data).unwrap();
+        let response = asset(State(service), UrlPath("page.js".into())).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "32769");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        let mut chunks = response.into_body().into_data_stream();
+        let mut received = Vec::new();
+        while let Some(chunk) = chunks.next().await {
+            let chunk = chunk.unwrap();
+            assert!(chunk.len() <= 8192);
+            received.extend_from_slice(&chunk);
+        }
+        assert_eq!(received, data);
     }
 
     #[test]

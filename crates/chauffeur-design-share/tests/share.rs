@@ -1626,3 +1626,24 @@ async fn a_file_is_read_only_once_its_sender_is_known() {
         .unwrap();
     assert_eq!(too_large.status(), 413);
 }
+
+#[tokio::test]
+async fn json_requests_have_a_common_size_limit() {
+    let s = server().await;
+    let client = reqwest::Client::new();
+    for size in [128 * 1024, 128 * 1024 + 1] {
+        let mut body = r#"{"id_token":"dev:reader@example.org"}"#.as_bytes().to_vec();
+        body.resize(size, b' ');
+        let response = client
+            .post(format!("{}/v1/session", s.base))
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            if size == 128 * 1024 { 200 } else { 413 }
+        );
+    }
+}
