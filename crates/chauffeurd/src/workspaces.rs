@@ -1789,7 +1789,7 @@ impl WorkspaceManager {
         let reason = if !settings.linear_enabled {
             "Linear is turned off in the settings".to_string()
         } else if !d.linear.is_configured() {
-            "no Linear API key: save one in Settings (⌘,), or run `chauffeur linear login`"
+            "no Linear API key: save one in Settings › Connections › Linear tickets, or run `chauffeur linear login`"
                 .to_string()
         } else {
             let identifiers: Vec<String> =

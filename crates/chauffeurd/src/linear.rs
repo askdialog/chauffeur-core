@@ -115,7 +115,7 @@ impl Linear {
     async fn post(&self, query: &str, variables: Value) -> Result<Value> {
         let key = self.api_key().ok_or_else(|| {
             Error::Unavailable(
-                "no Linear API key: save one in Settings (⌘,), or run `chauffeur linear login`"
+                "no Linear API key: save one in Settings › Connections › Linear tickets, or run `chauffeur linear login`"
                     .into(),
             )
         })?;
@@ -132,7 +132,7 @@ impl Linear {
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(Error::Unauthorized(
-                "Linear refuses the API key: give another one in Settings › Connections, or run `chauffeur linear login`"
+                "Linear refuses the API key: give another one in Settings › Connections › Linear tickets, or run `chauffeur linear login`"
                     .into(),
             ));
         }

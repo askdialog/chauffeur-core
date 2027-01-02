@@ -303,9 +303,9 @@ const LIST = {
   },
   "linear-key": {
     page: "connections",
-    title: "Linear",
+    title: "Linear tickets",
     hint: "Pick a ticket when you create a workspace.",
-    words: "api key token tickets issues integration use",
+    words: "api key token issues integration use",
     first: daemon((s) => s.linear.enabled, (enabled) => ({ linear: { enabled } }), onOff),
   },
   "slack-settings": {

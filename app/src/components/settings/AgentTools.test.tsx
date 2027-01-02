@@ -44,6 +44,11 @@ domTest("while the daemon offers no tool, nothing of the page nor of the search 
   // Under a title of its own, not among the lines of the page's frame.
   const frame = document.querySelector('[data-setting="linear-key"]')?.parentElement;
   expect(!!frame?.querySelector('[data-setting="agent-tools"]')).toBe(false);
+  // Linear is there twice, for its tickets and for the agents: no two lines go by one name.
+  const names = [...document.querySelectorAll('[data-setting] [id^="setting-"]:not([id$="-hint"])')].map((name) => name.textContent);
+  expect(names).toContain("Linear tickets");
+  expect(names).toContain("Linear");
+  expect(new Set(names).size).toBe(names.length);
   await dom.fill('[aria-label="Search settings"]', "mcp");
   expect(document.querySelector("[data-found]")?.getAttribute("data-setting")).toBe("agent-tools");
 });
