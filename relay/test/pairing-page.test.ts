@@ -191,3 +191,13 @@ test("sleep and wake come only from the daemon supervising this host", async () 
     expect((await ask(route, asDaemon)).status).toBe(204);
   }
 });
+
+test("both languages ask for approval on this computer", async () => {
+  const { pairingHtml, pairingScript } = await import("../src/pairing-page");
+  const page = pairingHtml(true, "key", pairingScript({}));
+  expect(page).toContain("Approve on this computer");
+  expect(page).toContain("Autoriser sur cet ordinateur");
+  expect(page).toContain("Connect a computer");
+  expect(page).toContain("Connecter un ordinateur");
+  expect(page).not.toMatch(/\bMac\b/);
+});

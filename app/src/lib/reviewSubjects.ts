@@ -158,7 +158,7 @@ export function movedRows(info: Pick<ReviewsInfo, "moved" | "subjects">): MovedR
 
 /** What a permission lets the agent do, in one line. */
 export function permissionLine(rule: string, agent: AgentKind): string {
-  return `${AGENTS[agent]} may use ${rule} without asking you, in every workspace on this Mac. Undo removes the rule, and it asks again.`;
+  return `${AGENTS[agent]} may use ${rule} without asking you, in every workspace on this computer. Undo removes the rule, and it asks again.`;
 }
 
 /** The text an external subject's Copy puts on the clipboard. */

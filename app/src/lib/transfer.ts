@@ -135,7 +135,7 @@ export function transferCopy(french: boolean) {
         cancelledRow: "Annulé : tourne toujours ici",
         retry: "Réessayer",
         close: "Fermer",
-        closeHint: "Fermer ne les arrête pas : le démon du Mac les pilote.",
+        closeHint: "Fermer ne les arrête pas : Chauffeur les poursuit sur cet ordinateur.",
         batchPill: (done: number, count: number) => `Transferts ${done}/${count}`,
         batchPillTitle: "Ouvrir les transferts en cours",
         backup: (view: BackupView, time: (iso: string) => string) => {
@@ -277,7 +277,7 @@ export function transferCopy(french: boolean) {
         cancelledRow: "Cancelled: still runs here",
         retry: "Retry",
         close: "Close",
-        closeHint: "Closing does not stop them: the Mac's daemon drives them.",
+        closeHint: "Closing does not stop them: Chauffeur continues them on this computer.",
         batchPill: (done: number, count: number) => `Transfers ${done}/${count}`,
         batchPillTitle: "Open the transfers under way",
         backup: (view: BackupView, time: (iso: string) => string) => {

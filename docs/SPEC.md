@@ -901,7 +901,7 @@ state, private endpoint keys, conversations and the local Mac bridge stay local.
 - worktrees created by agents are moved into `archived-contexts`.
 
 Mobile follow-up (Justin, 2026-10-18): phone pairing must open within Chauffeur
-on Mac, not an external browser. Settings › Connections and the app menu open a
+on macOS and Linux. Settings › Connections and the app menu open a
 separate native window for the existing private loopback pairing page. That
 window has no native capabilities and navigation is restricted to the pairing
 origin. The page answers that window alone: the app opens it with a one-time key
@@ -910,12 +910,12 @@ was added. Closing it must never close a chat in the main window. Network handov
 must recover without another QR: the relay expires silent device sockets using
 incoming application heartbeats even when outbound traffic continues.
 
-### Integrated Mac mobile host (approved 2026-10-18)
+### Integrated mobile host (approved 2026-10-18)
 
 A distribution may opt into Google authorization for its default relay
 ([decision, 2026-11-19](adr/mobile-beta-access.md)). A relay admits its team's
 Google Workspace and invited addresses, or everyone with a verified Google
-account ([decision](adr/phone-for-everyone.md)). The Mac
+account ([decision](adr/phone-for-everyone.md)). The computer
 uses the signed-in account for relay authorization and the existing QR flow for
 iOS and Android. On a managed relay, users can check and activate this access in
 Settings › Connections after signing in. Removing an invitation closes existing relay
@@ -931,7 +931,7 @@ and stops on disable or daemon shutdown. Both personal and managed hosts exit
 when their daemon's input pipe closes, even after an abrupt daemon death, so
 the next host can bind the pairing port. Closing the desktop window leaves it
 running with the agents. No Bun, gcloud, workspace helper or login script is
-required on the installed Mac. The relay operator credential stays in the daemon's
+required on the installed computer. The relay operator credential stays in the daemon's
 existing secret store. On macOS this is the Keychain. On Linux the Ubuntu package
 includes `libsecret-tools` as a dependency. If the system keyring cannot save the
 credential, it goes in a file readable only by the user (0600). On Linux
@@ -940,7 +940,9 @@ Only enabled/origin are stored in SQLite.
 Credentials reach the child on stdin, never argv or a public RPC result. Changing
 relay requires its own credential. Mobile clients cannot configure the host.
 Settings › Connections shows readiness, errors and connected-phone count, and opens
-the isolated native pairing window once ready. Disabling preserves trust grants.
+the isolated native pairing window once ready. Its English and French instructions
+use the phone's button labels and ask for approval on this computer.
+Disabling preserves trust grants.
 This remains the single-operator relay setup, not multi-user account management.
 
 ### Mobile push notifications and pairing window (approved 2026-10-18)

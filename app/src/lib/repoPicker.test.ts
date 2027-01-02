@@ -40,7 +40,7 @@ describe("repoSections", () => {
       ["acme", "3", ["blog"]],
       ["octocat", "2", ["octocat/dotfiles"]],
       ["kanso-studio", "1", ["kanso-studio/kanso-web"]],
-      ["On this Mac", "1", ["chauffeur-notes"]],
+      ["On this computer", "1", ["chauffeur-notes"]],
     ]);
   });
 
@@ -58,7 +58,7 @@ describe("repoSections", () => {
       ["Recent", ["octocat/blog", "web"]],
       ["acme", ["blog"]],
       ["octocat", ["octocat/dotfiles"]],
-      ["On this Mac", ["chauffeur-notes"]],
+      ["On this computer", ["chauffeur-notes"]],
     ]);
     const searched = repoSections(all, { query: "ap", selected: ["api"] });
     expect(searched.map((s) => [s.title, s.repos.map((r) => r.key)])).toEqual([["Selected", ["api"]]]);
