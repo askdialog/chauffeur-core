@@ -1492,8 +1492,9 @@ impl Shares {
                     let (changed, mut removed) = diff(listing.as_ref(), &now);
                     let files = format!("{base}/v1/shares/{}/files", row.share_id);
                     // What goes leaves last, once the rest is there: a screen under a new name is never
-                    // missing.
-                    let mut all_sent = true;
+                    // missing. Unless there is no room for the rest before.
+                    let (mut left, mut all_sent) = (false, true);
+                    let mut stay = Vec::new();
                     let mut uploaded = Vec::new();
                     for path in &changed {
                         let bytes = match source.bytes(path).await {
@@ -1505,7 +1506,12 @@ impl Shares {
                                 continue;
                             }
                         };
-                        let response = self.put_file(&files, path, &bytes, &mut token).await?;
+                        let mut response = self.put_file(&files, path, &bytes, &mut token).await?;
+                        if response.status() == reqwest::StatusCode::INSUFFICIENT_STORAGE && !left && !removed.is_empty() {
+                            left = true;
+                            stay = self.take_out(&files, &removed, &mut token).await;
+                            response = self.put_file(&files, path, &bytes, &mut token).await?;
+                        }
                         let status = response.status();
                         if status == reqwest::StatusCode::GONE {
                             let reason=response.json::<serde_json::Value>().await.ok()
@@ -1520,6 +1526,7 @@ impl Shares {
                             for name in uploaded {
                                 if let Some(value) = now.get(&name) { sent.insert(name, *value); }
                             }
+                            if left { sent.retain(|name, _| stay.contains(name) || !removed.contains(name)); }
                             return Ok(Ended::Refused(accepted(response).await.expect_err("a rejected upload")));
                         }
                         if !status.is_success() {
@@ -1532,9 +1539,11 @@ impl Shares {
                         }
                         uploaded.push(path.clone());
                     }
-                    let wait = !all_sent && held < HELD_AT_MOST;
-                    held = if wait { held + 1 } else { 0 };
-                    let stay = if wait { removed.clone() } else { self.take_out(&files, &removed, &mut token).await };
+                    if !left {
+                        let wait = !all_sent && held < HELD_AT_MOST;
+                        held = if wait { held + 1 } else { 0 };
+                        stay = if wait { removed.clone() } else { self.take_out(&files, &removed, &mut token).await };
+                    }
                     if starting {
                         starting = false;
                         self.update_link(&row.chat_id,|l| l.connection = ShareConnection::Online);

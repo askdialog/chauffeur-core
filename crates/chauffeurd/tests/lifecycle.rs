@@ -21016,7 +21016,8 @@ async fn a_screen_under_a_new_name_is_sent_before_the_old_one_goes_but_for_want_
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("cart.html"), "<p>Cart</p>").unwrap();
     let is_asked = async |expected: &[&str]| {
-        let all = tokio::time::timeout(Duration::from_secs(20), async {
+        // A refused upload is tried again after 15 seconds.
+        let all = tokio::time::timeout(Duration::from_secs(45), async {
             while asked.lock().unwrap().len() < expected.len() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
