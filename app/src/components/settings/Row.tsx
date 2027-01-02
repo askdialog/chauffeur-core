@@ -206,14 +206,11 @@ export function TextControl({ id, value, placeholder, suggestions = [], disabled
   const [active, setActive] = useState(-1);
   const field = useRef<HTMLInputElement>(null);
   const list = useId();
-  const kept = useRef(value);
-  /** What the daemon was last given: the field that loses the keyboard meanwhile does not give it again. */
-  const given = useRef<string | null>(null);
+  const { busy } = useSettings();
+  /** Typed since the daemon was last given the text: its answer leaves that alone. */
+  const draft = useRef(false);
   useEffect(() => {
-    const before = kept.current;
-    kept.current = value;
-    // What was typed since stays.
-    setText((text) => (text === before || text.trim() === given.current ? value : text));
+    if (!draft.current) setText(value);
   }, [value]);
   /** The arrows moved, not the mouse: under it, a row half hidden would scroll away. */
   const byKeys = useRef(false);
@@ -231,9 +228,9 @@ export function TextControl({ id, value, placeholder, suggestions = [], disabled
   const save = (next: string) => {
     show(false);
     setText(next);
-    if (next.trim() === value) return;
-    given.current = next.trim();
-    onSave(next.trim());
+    draft.current = false;
+    // With a change on its way, the value it had is a change too.
+    if (next.trim() !== value || busy) onSave(next.trim());
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Enter") save((shown && offered[active]) || text);
@@ -253,10 +250,11 @@ export function TextControl({ id, value, placeholder, suggestions = [], disabled
             "aria-activedescendant": shown && active >= 0 ? `${list}-${active}` : undefined,
           })}
           onChange={(event) => {
+            draft.current = true;
             setText(event.target.value);
             show(true);
           }}
-          onClick={() => show(true)} onBlur={() => (text.trim() === given.current ? show(false) : save(text))} onKeyDown={onKeyDown} className={cx(inputClass, suggestions.length > 0 && "!pr-6")} data-testid={id} />
+          onClick={() => show(true)} onBlur={() => (draft.current ? save(text) : show(false))} onKeyDown={onKeyDown} className={cx(inputClass, suggestions.length > 0 && "!pr-6")} data-testid={id} />
         {suggestions.length > 0 && <ChevronDown size={12} className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-faint" />}
       </span>
       {shown && (

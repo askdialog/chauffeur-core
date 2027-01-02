@@ -41,9 +41,14 @@ domTest("the default repos are picked in the app's own picker, and what follows 
   expect(chips()).toEqual(["web"]);
   await pick("api");
   await dom.until(() => daemon.settings.workspaces.default_repos.length === 2);
+  // Another window adds one meanwhile: both are kept.
+  daemon.settings = { ...daemon.settings, workspaces: { ...daemon.settings.workspaces, default_repos: ["web", "api", "elsewhere"] } };
+  await pick("docs");
+  await dom.until(() => chips().length === 4);
+  expect(chips()).toEqual(["web", "api", "elsewhere", "docs"]);
   // Escape is the picker's, not the window's.
   await press("Escape");
   expect(["repo-popover", "add-default-repo"].map((id) => !!document.querySelector(`[data-testid="${id}"]`))).toEqual([false, true]);
   await dom.click('[aria-label="Remove web"]');
-  expect(chips()).toEqual(["api"]);
+  expect(chips()).toEqual(["api", "elsewhere", "docs"]);
 });

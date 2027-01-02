@@ -105,9 +105,11 @@ function DefaultReposPanel() {
     if (!busy) setRepos(kept);
   }, [kept, busy]);
   const toggle = (repo: string) => {
-    const default_repos = repos.includes(repo) ? repos.filter((other) => other !== repo) : [...repos, repo];
-    setRepos(default_repos);
-    void update({ workspaces: { default_repos } });
+    const picked = repos.includes(repo);
+    const changed = (list: string[]) => [...list.filter((other) => other !== repo), ...(picked ? [] : [repo])];
+    setRepos(changed);
+    // From what the daemon holds then: another window may have changed it.
+    void update(({ workspaces }) => ({ workspaces: { default_repos: changed(workspaces.default_repos) } }));
   };
   return (
     <div className="flex flex-wrap items-center gap-1.5">

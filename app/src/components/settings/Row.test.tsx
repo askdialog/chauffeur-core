@@ -115,6 +115,18 @@ domTest("what is typed while the daemon keeps a field stays, and the same text i
   // Changed elsewhere, here by the way back to the app's own: the field follows.
   await dom.click('[data-testid="font-code-back"]');
   await dom.until(() => field().value === "");
+  // The same text again is a change again, and so is going back before the daemon answered.
+  const later = deferred<void>();
+  daemon.slow = later.promise;
+  await act(async () => field().focus());
+  await dom.fill(font, "Menlo, Courier");
+  await act(async () => field().blur());
+  await act(async () => field().focus());
+  await dom.fill(font, "");
+  await act(async () => field().blur());
+  later.resolve();
+  await dom.until(() => daemon.changes.length === 5 && daemon.settings.appearance.code_font === "");
+  expect([daemon.changes.slice(3), field().value]).toEqual([["Menlo, Courier", ""].map((code_font) => ({ appearance: { code_font } })), ""]);
 });
 
 domTest("the arrows keep the suggestion they reach in sight, the mouse moves nothing", file, async (dom) => {
