@@ -8,6 +8,7 @@
 // tells the model and sends no item at all (only its PreToolUse hook's `hook/completed`), so the
 // chat shows the retry with escalated permissions, not the refused attempt.
 
+import { DirectiveStream, plainText } from "./directives.ts";
 import { splitCommands } from "../../guard/worktree-guard.ts";
 import { DELEGATE_TOOL } from "../delegate-tool.ts";
 import type { ChatEvent, ImageInput, JsonValue, ModelUnavailable, TurnOutcome } from "../../protocol.ts";
@@ -99,6 +100,7 @@ function contextReading(tokens: number, window: number | null, model: string | n
 }
 
 export class CodexEventMapper {
+  private readonly streams = new Map<string, DirectiveStream>();
   private readonly tools = new Map<string, OpenTool>();
   /**
    * Tool items a turn ended on, already given an interim result. Codex keeps a command running
@@ -142,8 +144,13 @@ export class CodexEventMapper {
         return this.itemStarted(message.params.item);
       case "item/completed":
         return this.itemCompleted(message.params.item);
-      case "item/agentMessage/delta":
-        return message.params.delta ? [{ type: "text_delta", message_id: message.params.itemId, text: message.params.delta }] : [];
+      case "item/agentMessage/delta": {
+        const { itemId, delta } = message.params;
+        const stream = this.streams.get(itemId) ?? new DirectiveStream();
+        this.streams.set(itemId, stream);
+        const text = stream.push(delta);
+        return text ? [{ type: "text_delta", message_id: itemId, text }] : [];
+      }
       case "item/reasoning/summaryTextDelta": {
         const { itemId, delta, summaryIndex } = message.params;
         const previous = this.summaryParts.get(itemId);
@@ -236,8 +243,11 @@ export class CodexEventMapper {
 
   private itemCompleted(item: ThreadItem): ChatEvent[] {
     switch (item.type) {
-      case "agentMessage":
-        return item.text ? [{ type: "assistant_text", message_id: item.id, text: item.text, parent_tool_use_id: null }] : [];
+      case "agentMessage": {
+        this.streams.delete(item.id);
+        const text = plainText(item.text);
+        return text.trim() ? [{ type: "assistant_text", message_id: item.id, text, parent_tool_use_id: null }] : [];
+      }
       case "reasoning": {
         this.summaryParts.delete(item.id);
         const text = [...item.summary, ...item.content].filter(Boolean).join("\n\n");
@@ -280,6 +290,11 @@ export class CodexEventMapper {
    */
   private turnEnded(threadId: string, turn: Turn): ChatEvent[] {
     const events: ChatEvent[] = [];
+    for (const [id, stream] of this.streams) {
+      const text = stream.finish();
+      if (text) events.push({ type: "text_delta", message_id: id, text });
+    }
+    this.streams.clear();
     for (const [id, tool] of this.tools) {
       const output = tool.output ? `${truncate(tool.output, TOOL_OUTPUT_LIMIT)}\n` : "";
       const background = turn.status === "completed" && tool.name === CODEX_TOOLS.command;
@@ -435,7 +450,9 @@ function toolResult(item: ThreadItem, streamed: string): Extract<ChatEvent, { ty
         toolImages(item.contentItems),
       );
     case "collabAgentToolCall":
-      return result(JSON.stringify(item.agentsStates), item.status === "failed");
+      return result(JSON.stringify(item.agentsStates, (key, value: unknown) =>
+        key === "message" && typeof value === "string" ? plainText(value) : value
+      ), item.status === "failed");
     case "webSearch":
       return result(item.results ? JSON.stringify(item.results) : "", false);
     case "imageView":

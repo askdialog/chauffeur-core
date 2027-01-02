@@ -1,5 +1,6 @@
 // Ephemeral naming turns through the user's Codex login, used when Claude cannot answer.
 
+import { plainText } from "./directives.ts";
 import { homedir } from "node:os";
 import type { AgentRetitleParams } from "../../protocol.ts";
 import type { Logger } from "../../log.ts";
@@ -59,7 +60,7 @@ async function ask(deps: CodexSessionDeps, log: Logger, content: string): Promis
     timeoutMs: 20_000,
     notification: (message) => {
       if (message.method === "item/completed" && message.params.threadId === threadId && message.params.item.type === "agentMessage") {
-        text = message.params.item.text;
+        text = plainText(message.params.item.text) || text;
       }
       if (message.method !== "turn/completed" || message.params.threadId !== threadId) return;
       const turn = message.params.turn;

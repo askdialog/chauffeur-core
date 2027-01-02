@@ -1,6 +1,7 @@
 // One question in one turn (`agent.ask`) through the user's Codex login: an ephemeral, read-only
 // thread without tools, on the model and effort the user chose (Codex's defaults otherwise).
 
+import { plainText } from "./directives.ts";
 import { homedir } from "node:os";
 import { ErrorCode, type AgentAskParams } from "../../protocol.ts";
 import type { Logger } from "../../log.ts";
@@ -50,7 +51,7 @@ export async function codexAsk(deps: CodexSessionDeps, log: Logger, params: Agen
     timeoutMs: params.timeout_ms,
     notification: (message) => {
       if (message.method === "item/completed" && message.params.threadId === threadId && message.params.item.type === "agentMessage") {
-        text = message.params.item.text;
+        text = plainText(message.params.item.text) || text;
       }
       if (message.method !== "turn/completed" || message.params.threadId !== threadId) return;
       const turn = message.params.turn;
