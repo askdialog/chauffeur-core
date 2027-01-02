@@ -944,6 +944,10 @@ impl ChatManager {
         if chat.brief.is_some() {
             self.drop_brief(&chat.id)?;
         }
+        let release_url = match &from {
+            Sender::ReleasedPrs(release) => Some(release.url.clone()),
+            _ => None,
+        };
         let since = self.last_seq(&chat.id, "user_message")?;
         self.track(&chat.id, &message_id)?;
         // Right before the message is logged: the commands running now end as its own.
@@ -994,6 +998,7 @@ impl ChatManager {
             return self.current(&chat.id);
         }
         let message = Delivery {
+            release_url,
             text: text.to_string(),
             attachments,
             message_id,
@@ -1892,24 +1897,29 @@ impl ChatManager {
         }
     }
 
-    /// The user's shell commands a message hands to the agent, oldest first: those that ended
-    /// since the user's last message and before it, and those it waited for.
+    /// Context since the previous message, including any commands this message waited for.
     fn shell_commands_of(&self, chat_id: &str, message: &Delivery) -> Result<Vec<ChatEvent>> {
-        Ok(self
-            .d()
-            .store
-            .events_of_type_after(chat_id, "shell_ended", message.since)?
+        let store = &self.d().store;
+        let mut events = store.events_of_type_after(chat_id, "shell_ended", message.since)?;
+        events.extend(store.events_of_type_after(chat_id, "notice", message.since)?);
+        Ok(events
             .into_iter()
             .filter_map(|envelope| {
                 let Event::Chat { event, .. } = envelope.event else {
                     return None;
                 };
-                let ChatEvent::ShellEnded { message_id, .. } = &event else {
-                    return None;
-                };
-                let mine = match message_id {
-                    Some(handed) => *handed == message.message_id,
-                    None => envelope.seq.is_some_and(|seq| seq < message.sent),
+                let before = envelope.seq.is_some_and(|seq| seq < message.sent);
+                let mine = match &event {
+                    ChatEvent::ShellEnded {
+                        message_id: Some(handed),
+                        ..
+                    } => *handed == message.message_id,
+                    ChatEvent::ShellEnded { .. } => before,
+                    ChatEvent::Notice {
+                        publication: Some(p),
+                        ..
+                    } => before && message.release_url.as_ref() != Some(&p.url),
+                    _ => false,
                 };
                 mine.then_some(event)
             })
@@ -3186,6 +3196,7 @@ impl ChatManager {
             &chat.workspace_id,
             &chat.id,
             ChatEvent::Notice {
+                publication: None,
                 level,
                 message,
                 badge: None,
@@ -3861,6 +3872,7 @@ impl ChatManager {
             .seq
             .unwrap_or(i64::MAX);
         Ok(Delivery {
+            release_url: None,
             text,
             attachments,
             message_id,

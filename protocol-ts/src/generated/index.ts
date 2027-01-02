@@ -540,6 +540,7 @@ export type { Prompt } from "./Prompt";
 export type { PromptParams } from "./PromptParams";
 export type { PromptSaveParams } from "./PromptSaveParams";
 export type { ProposedChange } from "./ProposedChange";
+export type { PublishedRelease } from "./PublishedRelease";
 export type { PushConfigureParams } from "./PushConfigureParams";
 export type { PushMac } from "./PushMac";
 export type { PushPreferences } from "./PushPreferences";

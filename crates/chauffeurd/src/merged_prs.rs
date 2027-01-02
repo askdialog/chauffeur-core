@@ -253,26 +253,11 @@ pub(crate) async fn tell_chat(
     from: Sender,
     is_its_own: impl FnOnce(&str) -> Result<bool>,
 ) -> bool {
-    if workspace.state != WorkspaceState::Ready {
-        return true;
-    }
-    let chats = match d.chats.list(&workspace.id, false) {
-        Ok(chats) => chats,
-        Err(error) => {
-            tracing::warn!(%error, workspace = workspace.id, "could not list the chats to tell of a pull request");
-            return false;
-        }
+    let chat = match recipient(d, workspace, is_its_own) {
+        Ok(Some(chat)) => chat,
+        Ok(None) => return true,
+        Err(_) => return false,
     };
-    let Some(chat) = listeners(chats).into_iter().next() else {
-        return true;
-    };
-    match is_its_own(&chat.id) {
-        Ok(true) => return true,
-        Ok(false) => {}
-        Err(error) => {
-            tracing::warn!(%error, chat = chat.id, "could not tell whether a chat's agent did it itself")
-        }
-    }
     let before = last_message(d, &chat.id);
     let sent = d
         .chats
@@ -282,6 +267,34 @@ pub(crate) async fn tell_chat(
     };
     tracing::warn!(%error, chat = chat.id, "could not tell a chat what happened to its pull requests");
     is_kept(d, &chat.id, before, text)
+}
+
+pub(crate) fn recipient(
+    d: &Daemon,
+    workspace: &WorkspaceRow,
+    is_its_own: impl FnOnce(&str) -> Result<bool>,
+) -> Result<Option<ChatInfo>> {
+    if workspace.state != WorkspaceState::Ready {
+        return Ok(None);
+    }
+    let chats = match d.chats.list(&workspace.id, false) {
+        Ok(chats) => chats,
+        Err(error) => {
+            tracing::warn!(%error, workspace = workspace.id, "could not list the chats to tell of a pull request");
+            return Err(error);
+        }
+    };
+    let Some(chat) = listeners(chats).into_iter().next() else {
+        return Ok(None);
+    };
+    match is_its_own(&chat.id) {
+        Ok(true) => return Ok(None),
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(%error, chat = chat.id, "could not tell whether a chat's agent did it itself")
+        }
+    }
+    Ok(Some(chat))
 }
 
 /// The last message of a chat, by its place in the log.

@@ -52,6 +52,15 @@ function e(event: ChatEvent): EventEnvelope {
 }
 
 describe("reduceChat", () => {
+  test("a publication stays a single system line with its link and starts no turn", () => {
+    const publication = { tag: "v1", url: "https://example.com/v1", repo: "web", numbers: ["#7"], published_at: "2027-01-02T10:00:00Z" };
+    const envelope = p({ type: "notice", level: "info", message: "Release v1 of web is published.", publication });
+    const view = buildChatView([envelope, envelope]);
+    expect(view.items).toMatchObject([{ kind: "notice", publication }]);
+    expect(view.working).toBe(false);
+    expect(view.turns).toBe(0);
+  });
+
   test("a failed turn does not repeat its final reply as an error", () => {
     const reply = p({ type: "assistant_text", message_id: "m", text: "A **reply**", parent_tool_use_id: null });
     const failed = (error: string) => p({ type: "turn_ended", outcome: "error", duration_ms: 1, cost_usd: null, context_tokens: null, error });

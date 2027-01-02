@@ -8,6 +8,7 @@ use super::*;
 
 /// A message logged in its chat, for its agent.
 pub(super) struct Delivery {
+    pub release_url: Option<String>,
     pub text: String,
     pub attachments: Vec<Attachment>,
     pub message_id: String,
@@ -268,6 +269,7 @@ impl ChatManager {
                         attachments,
                         message_id: Some(message_id),
                         answers_to,
+                        released_prs,
                         ..
                     },
                 ..
@@ -275,6 +277,7 @@ impl ChatManager {
                 && wanted.contains(message_id.as_str())
             {
                 found.push(Delivery {
+                    release_url: released_prs.map(|r| r.url),
                     text,
                     attachments: attachments::moved_to(&folder, attachments.unwrap_or_default()),
                     message_id,

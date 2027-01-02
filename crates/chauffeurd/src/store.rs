@@ -2569,11 +2569,13 @@ impl Store {
         })
     }
 
-    /// When a chat last had an event stored.
+    /// Publication notices never make a chat more active.
     pub fn chat_last_event_at(&self, id: &str) -> Result<Option<String>> {
         self.with(|c| {
             c.query_row(
-                "SELECT ts FROM events WHERE chat_id = ?1 ORDER BY seq DESC LIMIT 1",
+                "SELECT ts FROM events WHERE chat_id = ?1
+                 AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.event.event.publication') END IS NULL
+                 ORDER BY seq DESC LIMIT 1",
                 params![id],
                 |row| row.get(0),
             )
