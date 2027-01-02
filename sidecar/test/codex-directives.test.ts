@@ -31,6 +31,24 @@ test("a lone backtick no longer hides the directives of the next paragraphs", ()
   expect(plainText(`Quote it with \`.\n\n${marker}`)).toBe(`Quote it with \`.\n\n${title}`);
 });
 
+test("a fence after a lone backtick still opens a code block, and its end closes it", () => {
+  const text = ["Quote ` here.", "```", "", action, "```", action, marker].join("\n");
+  expect(plainText(text)).toBe(["Quote ` here.", "```", "", action, "```", title].join("\n"));
+  expect(plainText(["```not a fence```", marker].join("\n"))).toBe(["```not a fence```", title].join("\n"));
+});
+
+test("a line of very many directives costs each delta its own share only", () => {
+  const stream = new DirectiveStream();
+  const text = `${action} `.repeat(600);
+  let output = "";
+  const started = performance.now();
+  for (let i = 0; i < text.length; i += 4) output += stream.push(text.slice(i, i + 4));
+  expect(output + stream.finish()).toBe("");
+  expect(performance.now() - started).toBeLessThan(500);
+  const endless = `::code-comment{title="${"word ".repeat(5000)}`;
+  expect(plainText(endless)).toBe(endless);
+});
+
 test("a message of silent directives alone sends no blank text while it arrives", () => {
   const mapper = new CodexEventMapper();
   const text = `${action}\n\n::git-push{cwd="/tmp"}\n`;
