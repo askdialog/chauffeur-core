@@ -258,6 +258,33 @@ mod tests {
         assert_eq!(memory(root), Some((60, 100)));
     }
     #[test]
+    fn closing_wakes_both_halves_of_an_idle_connection() {
+        #[derive(Default)]
+        struct Signal(AtomicBool);
+        impl std::task::Wake for Signal {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, SeqCst);
+            }
+        }
+        let pressure = Pressure::default();
+        let meter = Arc::<Meter>::default();
+        pressure.track(&meter);
+        let reader = Arc::<Signal>::default();
+        let writer = Arc::<Signal>::default();
+        meter
+            .load
+            .reading(&Context::from_waker(&reader.clone().into()))
+            .unwrap();
+        meter
+            .load
+            .writing(&Context::from_waker(&writer.clone().into()))
+            .unwrap();
+        pressure.sample(81, 100);
+        assert!(reader.0.load(SeqCst));
+        assert!(writer.0.load(SeqCst));
+    }
+
+    #[test]
     fn shed_oldest_first_until_room_returns() {
         let p = Pressure::default();
         let sockets: Vec<Arc<Meter>> = (0..5).map(|_| Arc::default()).collect();

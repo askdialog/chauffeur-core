@@ -119,7 +119,7 @@ UPDATE workspace_shares SET bytes =
 ";
 
 /// Upgrade existing shares and install the matching counters in one transaction.
-pub(super) const SUGGESTION_BYTES:&str="
+pub(super) const SUGGESTION_BYTES: &str = "
 BEGIN IMMEDIATE;
 UPDATE workspace_shares SET bytes=bytes+(SELECT coalesce(sum(length(cast(json AS BLOB))),0)
     FROM workspace_suggestions WHERE share_id=workspace_shares.id)
@@ -863,6 +863,15 @@ mod tests {
                 decided_at: None,
             };
             let mut items = (0..limit).map(make).collect::<Vec<_>>();
+            if limit == 200 {
+                store.allowance = Some(crate::store::Allowance {
+                    bytes: 1,
+                    member_domain: None,
+                });
+                assert!(store.upsert_suggestion("w1", &make(0)).is_err());
+                assert_eq!(store.snapshot_bytes("w1").unwrap(), 0);
+                store.allowance = None;
+            }
             store.update_suggestions("w1", |_| items.clone()).unwrap();
             let bytes = store.snapshot_bytes("w1").unwrap();
             assert!(bytes > 0);

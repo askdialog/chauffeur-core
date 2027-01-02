@@ -2306,6 +2306,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn canvas_and_discussions_keep_the_readers_place_until_sent() {
+        let (_dir, s) = service(Auth::InsecureDev);
+        let owner = Identity::new("author@gmail.com", None).author();
+        s.store
+            .create_share("ab", &owner, "design", &[], None, 1)
+            .unwrap();
+        s.store
+            .create_workspace_share("cd", &owner, "workspace", &[], None, 1)
+            .unwrap();
+        let auth = || headers(&[("authorization", "Bearer dev:author@gmail.com")]);
+        let pool = Service::pool(&s.accounts, &owner.email, 64);
+        let plan = canvas(State(s.clone()), auth(), UrlPath("ab".into()))
+            .await
+            .unwrap();
+        assert_eq!(pool.available_permits(), 60);
+        let design = snapshot(State(s.clone()), auth(), UrlPath("ab".into()))
+            .await
+            .unwrap();
+        assert_eq!(pool.available_permits(), 56);
+        let workspace = workspace::snapshot(State(s.clone()), auth(), UrlPath("cd".into()))
+            .await
+            .unwrap();
+        assert_eq!(pool.available_permits(), 52);
+        drop((plan, design, workspace));
+        assert_eq!(pool.available_permits(), 64);
+    }
+
+    #[tokio::test]
     async fn guests_of_team_shares_read_while_public_requests_wait() {
         use crate::meter::{MeterHandle, MeteredListener};
         let (_dir, s) = service(Auth::InsecureDev);
