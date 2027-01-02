@@ -97,6 +97,7 @@ export interface CodexSessionDeps {
   hookCommand: (setup: HookSetup) => string | undefined;
   /** How long `start` waits for the app-server to initialize and open the thread. */
   initTimeoutMs?: number;
+  writerRetryDelaysMs?: readonly number[];
   /** Bounds how long the first message can wait for the app-server's catalog. */
   modelCatalogTimeoutMs?: number;
   /** Bounds shutdown confirmation; timeout does not release the retained session. */
@@ -136,6 +137,7 @@ export class CodexSession implements AgentSession {
   private state: State = "new";
   private stopping: Promise<void> | undefined;
   private threadId = "";
+  private forkedFrom?: string;
   /** Codex's skills by name → their SKILL.md, for messages starting with `/name`. */
   private skills = new Map<string, string>();
   private failStart: ((error: unknown) => void) | undefined;
@@ -274,7 +276,15 @@ export class CodexSession implements AgentSession {
     if (this.state !== "starting") throw new RpcError(ErrorCode.UNAVAILABLE, "the session was stopped while starting");
     this.state = "running";
     this.mapper.model = model || null;
-    this.emit({ type: "session_started", agent_session_id: this.threadId, model: model || null });
+    this.emit({
+      type: "session_started",
+      agent_session_id: this.threadId,
+      model: model || null,
+      ...(this.forkedFrom ? { forked_from_session_id: this.forkedFrom } : {}),
+    });
+    if (this.forkedFrom) {
+      this.emit(notice("info", "This conversation is open in another app, so you're now in a copy and new messages won't sync between the two."));
+    }
     this.mcp.start();
     if (this.params.prompt || this.params.prompt_attachments.length > 0) {
       this.queue.unshift({ text: this.params.prompt ?? "", attachments: this.params.prompt_attachments, id: this.params.prompt_message_id });
@@ -616,12 +626,28 @@ export class CodexSession implements AgentSession {
    */
   private async resumeThread(server: AppServer, threadId: string, common: Omit<ThreadResumeParams, "threadId" | "excludeTurns">) {
     const fresh = this.threadSettings;
-    try {
-      return await server.request("thread/resume", { threadId, excludeTurns: true, ...common } satisfies ThreadResumeParams);
-    } catch (error) {
-      if (!fresh || !/no rollout found/i.test(errorMessage(error))) throw error;
-      this.host.log.info(`thread ${threadId} never had a turn: a new thread replaces it`);
-      return await server.request("thread/start", fresh);
+    const params = { threadId, excludeTurns: true, ...common };
+    // A previous app-server can still hold the writer lock briefly while shutting down.
+    const delays = this.deps.writerRetryDelaysMs ?? [250, 500, 1250];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await server.request("thread/resume", params);
+      } catch (error) {
+        if (fresh && /no rollout found/i.test(errorMessage(error))) {
+          this.host.log.info(`thread ${threadId} never had a turn: a new thread replaces it`);
+          return server.request("thread/start", fresh);
+        }
+        if (!/already has an active writer/i.test(errorMessage(error))) throw error;
+        const delay = delays[attempt];
+        if (delay === undefined) {
+          const copy = await server.request("thread/fork", params);
+          this.host.log.info(`thread ${threadId} is open in another app: the chat goes on in a copy, ${copy.thread.id}`);
+          this.forkedFrom = threadId;
+          return copy;
+        }
+        await Bun.sleep(delay);
+        if (this.state !== "starting") throw error;
+      }
     }
   }
 

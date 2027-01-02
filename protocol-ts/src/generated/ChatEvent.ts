@@ -82,7 +82,11 @@ answers_to?: string, } | { "type": "user_message_delivered", message_id: string,
 /**
  * The agent stopped as it was handed it, and may have read it.
  */
-in_doubt?: boolean, } | { "type": "queue_changed", messages: Array<QueuedMessage>, } | { "type": "session_started", agent_session_id: string, model: string | null, } | { "type": "agent_changed", from: AgentKind, to: AgentKind, } | { "type": "turn_started" } | { "type": "text_delta", message_id: string, text: string, 
+in_doubt?: boolean, } | { "type": "queue_changed", messages: Array<QueuedMessage>, } | { "type": "session_started", 
+/**
+ * The previous session when the new thread still reads its history from it.
+ */
+forked_from_session_id?: string, agent_session_id: string, model: string | null, } | { "type": "agent_changed", from: AgentKind, to: AgentKind, } | { "type": "turn_started" } | { "type": "text_delta", message_id: string, text: string, 
 /**
  * Set when a subagent writes it: see `assistant_text`.
  */

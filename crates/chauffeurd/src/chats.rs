@@ -2535,6 +2535,7 @@ impl ChatManager {
             };
             match &event {
                 ChatEvent::SessionStarted {
+                    forked_from_session_id,
                     agent_session_id,
                     model,
                 } => {
@@ -2542,7 +2543,12 @@ impl ChatManager {
                     if chat.model.is_none() {
                         chat.model = model.clone();
                     }
-                    let _ = d.store.update_chat(&chat);
+                    if let Err(error) = d
+                        .store
+                        .session_started(&chat, forked_from_session_id.as_deref())
+                    {
+                        tracing::warn!(%error, chat_id, "could not record the agent session");
+                    }
                     None
                 }
                 ChatEvent::TurnStarted => {
