@@ -8,7 +8,7 @@ import type { SessionConnection } from "./SessionConnection";
 import type { SourceClone } from "./SourceClone";
 import type { UnattendedGuard } from "./UnattendedGuard";
 
-export type SessionStartParams = { connections: Array<SessionConnection>, chat_id: string, workspace_id: string, agent: AgentKind, 
+export type SessionStartParams = { chat_id: string, workspace_id: string, agent: AgentKind, 
 /**
  * The workspace folder.
  */
@@ -73,6 +73,10 @@ local_allow?: Array<string>,
  * listed in docs/adr/claude-code-import.md.
  */
 source_clones?: Array<SourceClone>, 
+/**
+ * The tools connected once for every agent, none for a local model nor on a worker.
+ */
+connections?: Array<SessionConnection>, 
 /**
  * The workspace's board (`.chauffeur/board.json`), given to every chat that keeps it, all but
  * design chats: the agent's own file tools never write it, its board tools do.

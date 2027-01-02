@@ -817,6 +817,8 @@ pub struct SourceClone {
     pub default_branch: Option<String>,
 }
 
+/// A tool connected once for every agent (docs/adr/one-connection-per-tool.md), as one session
+/// reaches it: an MCP server of the daemon's on 127.0.0.1, with a token of the session's own.
 #[derive(Serialize, Deserialize, TS, Clone)]
 #[ts(export)]
 pub struct SessionConnection {
@@ -825,7 +827,14 @@ pub struct SessionConnection {
     pub name: String,
     pub url: String,
     pub token: String,
+    /// The service's addresses: the user's own server of it is left out of the session, and what
+    /// they decided for that one holds for this one.
     pub replaces: Vec<String>,
+    /// This session only ever reads, whatever becomes of the tool's level (an exploration, a design
+    /// chat, a review, its fix): no other call gets through, so the agent asks for none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reads_only: bool,
 }
 
 impl std::fmt::Debug for SessionConnection {
@@ -840,8 +849,6 @@ impl std::fmt::Debug for SessionConnection {
 #[ts(export)]
 #[ts(optional_fields)]
 pub struct SessionStartParams {
-    #[serde(default)]
-    pub connections: Vec<SessionConnection>,
     pub chat_id: String,
     pub workspace_id: String,
     pub agent: AgentKind,
@@ -905,6 +912,10 @@ pub struct SessionStartParams {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<SourceClone>>", optional)]
     pub source_clones: Vec<SourceClone>,
+    /// The tools connected once for every agent, none for a local model nor on a worker.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<SessionConnection>>", optional)]
+    pub connections: Vec<SessionConnection>,
     /// The workspace's board (`.chauffeur/board.json`), given to every chat that keeps it, all but
     /// design chats: the agent's own file tools never write it, its board tools do.
     #[serde(default, skip_serializing_if = "Option::is_none")]

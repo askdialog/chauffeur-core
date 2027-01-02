@@ -17463,6 +17463,7 @@ async fn mcp_confirmations_wait_for_user_input_and_forward_typed_responses() {
             url: None,
             error: None,
             rule: None,
+            kept_in: None,
         },
     );
     assert_eq!(
