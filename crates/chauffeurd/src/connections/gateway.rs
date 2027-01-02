@@ -169,8 +169,13 @@ async fn proxy(
                 upstream = upstream.header(key, value)
             }
         }
-        if message.is_some() {
-            upstream = upstream.json(request)
+        if request["method"] == "initialize" {
+            upstream = upstream.json(request);
+        } else if message.is_some() {
+            // Inspect the method locally, but preserve argument order and numeric precision.
+            upstream = upstream
+                .header("content-type", "application/json")
+                .body(body.clone());
         }
         let response = tokio::select! {
             _=permit.cancel.cancelled()=>return Ok(signed_out(service,request)),

@@ -18,6 +18,7 @@ struct Fake {
     redirect: Mutex<String>,
     challenge: Mutex<String>,
     failures: AtomicUsize,
+    received: Mutex<Vec<Bytes>>,
     temporary: AtomicBool,
     requests: AtomicUsize,
     scope: Mutex<String>,
@@ -141,6 +142,7 @@ impl Fake {
     }
 
     fn mcp(&self, method: Method, headers: HeaderMap, body: Bytes) -> Response {
+        self.received.lock().unwrap().push(body.clone());
         self.requests.fetch_add(1, SeqCst);
         if self
             .failures
@@ -933,4 +935,26 @@ async fn a_token_endpoint_error_other_than_invalid_grant_keeps_the_grant() {
     );
     assert_eq!(f.hub.tools()[0].status, Status::On);
     assert!(f.rpc(&c, "ping", "", false).await["result"].is_object());
+}
+
+#[tokio::test]
+async fn requests_keep_their_bytes_even_when_replayed() {
+    let (f, c) = Fixture::online().await;
+    let raw = r#"{ "jsonrpc":"2.0","method":"tools/call","params":{"name":"look","arguments":{"z":1234567890123456789012345,"a":2}}, "id":1 }"#;
+    f.fake.failures.store(1, SeqCst);
+    let response = f
+        .client
+        .post(&c.url)
+        .bearer_auth(&c.token)
+        .header("content-type", "application/json")
+        .body(raw)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let bodies = f.fake.received.lock().unwrap();
+    assert_eq!(bodies.len(), 2);
+    for body in bodies.iter() {
+        assert_eq!(body.as_ref(), raw.as_bytes())
+    }
 }
