@@ -64,7 +64,7 @@ import {
   repoProposal,
   repoProposalOutcome,
   ruleLabel,
-  type RulePlace,
+  RULE_HOLDS,
   rulesByPlace,
   rulesGiven,
   runCommandProposal,
@@ -1032,9 +1032,6 @@ export function RequestFrame({
   );
 }
 
-/** Where a rule holds. */
-const HOLDS: Record<RulePlace, string> = { chat: "in this chat", workspace: "in this workspace", everywhere: "in every workspace" };
-
 /** What comes before what a rule is of. */
 const REACH: Record<RuleReach, string> = {
   tool: "every use of",
@@ -1113,7 +1110,7 @@ function PermissionCard({ item, readOnly, respond, whole }: { item: PermissionIt
           {rulesByPlace(rulesGiven(item)).map(([place, rules], at) => (
             <Fragment key={place}>
               {at > 0 && "; "}
-              {HOLDS[place]}: <span className="font-mono text-muted selectable">{rules.map(({ rule }) => relative(ruleLabel(rule, workspace))).join(", ")}</span>
+              {RULE_HOLDS[place]}: <span className="font-mono text-muted selectable">{rules.map(({ rule }) => relative(ruleLabel(rule, workspace))).join(", ")}</span>
             </Fragment>
           ))}
         </div>
@@ -1124,7 +1121,7 @@ function PermissionCard({ item, readOnly, respond, whole }: { item: PermissionIt
           {rulesByPlace(item.always).map(([place, rules], at) => (
             <Fragment key={place}>
               {at > 0 && "; "}
-              {HOLDS[place]} for{" "}
+              {RULE_HOLDS[place]} for{" "}
               {rules.map((rule, index) => (
                 <Fragment key={rule.rule}>
                   {index > 0 && ", "}

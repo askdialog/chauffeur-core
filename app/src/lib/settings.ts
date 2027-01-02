@@ -31,6 +31,8 @@ export interface Now {
   desktop: DesktopPrefs;
   /** The user is a member of the distribution (docs/adr/members-only-features.md). */
   member: boolean;
+  /** The daemon offers tools to connect for every agent. */
+  tools?: boolean;
 }
 
 /** What gives a setting a value: a change for the daemon, from the settings it holds, or for this device's own preferences. */
@@ -48,6 +50,8 @@ interface Entry {
   page: PageId;
   /** Folded at the foot of its page: what few people change. */
   advanced?: true;
+  /** Several lines under a title of their own, below its page's. */
+  list?: true;
   title: string;
   /** What it is for, in one short sentence. */
   hint: string;
@@ -322,6 +326,14 @@ const LIST = {
     title: "Cloud machine",
     hint: `Carry on a workspace with your ${MACHINE} off.`,
     words: "workers gcp google vm remote server transfers",
+  },
+  "agent-tools": {
+    page: "connections",
+    list: true,
+    title: "Tools for your agents",
+    hint: "Connect once for Claude, Codex and Mistral; nothing changes in your terminal.",
+    words: "mcp connector server integration oauth sign in linear sentry vibe",
+    here: ({ tools }) => !!tools,
   },
   "linear-start-tickets": {
     page: "connections",

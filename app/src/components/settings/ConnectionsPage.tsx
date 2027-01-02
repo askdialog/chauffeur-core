@@ -13,6 +13,7 @@ import { SLACK, SlackSettings } from "../SlackSettings";
 import { CloudConfiguration, TransferSettings } from "../TransferSettings";
 import { Button, cx, Field, inputClass } from "../ui";
 import { WorkerSettings } from "../WorkerSettings";
+import { AgentTools } from "./AgentTools";
 import { Line, Lines, OpenPanel, Row, Switch, useSettings } from "./Row";
 import { type Asked, useAsked } from "./useAsked";
 
@@ -219,6 +220,7 @@ export const connectionsRows = {
   "slack-settings": Slack,
   "mobile-settings": Phone,
   "worker-settings": CloudMachine,
+  "agent-tools": AgentTools,
   "linear-start-tickets": StartTickets,
   "transfer-settings": OtherMachines,
   extensions: Extensions,

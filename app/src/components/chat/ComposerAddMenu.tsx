@@ -1,5 +1,5 @@
 import type { AgentKind } from "@chauffeur/protocol";
-import { ChevronRight, Paperclip, Plug, Plus, Sparkles, Table2 } from "lucide-react";
+import { Blocks, ChevronRight, Paperclip, Plug, Plus, Sparkles, Table2 } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { useExtensionPages } from "@/extensions";
 import { moveFocus } from "@/lib/arrowKeys";
@@ -7,7 +7,7 @@ import { mcpSetupCommand, SLACK_MCP_URL } from "@/lib/connectors";
 import { relativeTime } from "@/lib/format";
 import { AGENT_NAMES } from "@/lib/models";
 import type { ResultCard } from "@/lib/resultCard";
-import { requestTerminal, showPage } from "@/state/app";
+import { openSettings, requestTerminal, showPage, useApp } from "@/state/app";
 import { useResults } from "@/state/results";
 import { Badge, Button, IconButton, inputClass, Modal, Popover } from "../ui";
 import { AttachButton, AttachmentPicker } from "./ImageAttachments";
@@ -32,6 +32,7 @@ export function ComposerAddMenu({ workspaceId, agent, connectors, slackSuggested
   const [menu, setMenu] = useState<"open" | Page | null>(null);
   const [setup, setSetup] = useState(false);
   const pages = useExtensionPages();
+  const tools = useApp((s) => connectors && s.agentTools.length > 0);
   const closeMenu = () => {
     setMenu(null);
     anchor.current?.focus();
@@ -53,11 +54,16 @@ export function ComposerAddMenu({ workspaceId, agent, connectors, slackSuggested
             <Plus size={14} />
           </IconButton>
           {menu === "open" && (
-            <Popover anchor={anchor} width={182} height={12 + 28 * (1 + Number(connectors) + pages.length)} onClose={closeMenu} className="p-1">
+            <Popover anchor={anchor} width={tools ? 196 : 182} height={12 + 28 * (1 + Number(tools) + Number(connectors) + pages.length)} onClose={closeMenu} className="p-1">
               <div className="flex flex-col" onKeyDown={(event) => moveFocus(event, "button")}>
                 <button type="button" data-autofocus className={itemClass} onClick={() => { closeMenu(); openPicker(); }}>
                   <Paperclip size={14} /> Attach files…
                 </button>
+                {tools && (
+                  <button type="button" className={itemClass} onClick={() => { closeMenu(); openSettings(true, "agent-tools"); }}>
+                    <Blocks size={14} /> Tools for your agents…
+                  </button>
+                )}
                 {connectors && (
                   <button type="button" className={itemClass} onClick={() => { closeMenu(); setSetup(true); }}>
                     <Plug size={14} /> Add connector…

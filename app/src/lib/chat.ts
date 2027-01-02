@@ -118,8 +118,10 @@ export type ElicitationItem = Base & {
   schema: JsonValue;
   url: string | null;
   error: string | null;
-  /** What Always allow would keep accepting in the chat; null when it is not offered. */
+  /** What Always allow would keep accepting; null when it is not offered. */
   rule: string | null;
+  /** Where it would beyond the chat, if anywhere. */
+  keptIn?: RuleKeptIn;
   state: RequestState;
   outcome: string | null;
   /** Accepted with Always allow, or by the rule the chat already kept. */
@@ -585,7 +587,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
       return push(view, {
         kind: "elicitation", key: key("elicitation"), ts, depth: 0,
         requestId: event.request_id, serverName: event.server_name, message: event.message,
-        schema: event.schema, url: event.url, error: event.error, rule: event.rule ?? null, state: "open", outcome: null, rules: null,
+        schema: event.schema, url: event.url, error: event.error, rule: event.rule ?? null, keptIn: event.kept_in, state: "open", outcome: null, rules: null,
       });
 
     case "permission_request": {
@@ -1013,6 +1015,7 @@ export function isWorkspaceFolder(folder: string, workspace: string | null): boo
 
 /** Where a rule holds: the chat it was given in, or beyond. */
 export type RulePlace = "chat" | RuleKeptIn;
+export const RULE_HOLDS: Record<RulePlace, string> = { chat: "in this chat", workspace: "in this workspace", everywhere: "in every workspace" };
 
 /** Rules by where each holds, in the agent's order. */
 export function rulesByPlace<Rule extends Pick<AlwaysRule, "kept_in">>(rules: Rule[]): Array<[place: RulePlace, rules: Rule[]]> {
