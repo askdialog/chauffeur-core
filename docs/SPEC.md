@@ -932,7 +932,11 @@ when their daemon's input pipe closes, even after an abrupt daemon death, so
 the next host can bind the pairing port. Closing the desktop window leaves it
 running with the agents. No Bun, gcloud, workspace helper or login script is
 required on the installed Mac. The relay operator credential stays in the daemon's
-existing secret store (Mac Keychain); only enabled/origin are stored in SQLite.
+existing secret store. On macOS this is the Keychain. On Linux the Ubuntu package
+includes `libsecret-tools` as a dependency. If the system keyring cannot save the
+credential, it goes in a file readable only by the user (0600). On Linux
+`chauffeur doctor` reports where it finds the relay and Google credentials.
+Only enabled/origin are stored in SQLite.
 Credentials reach the child on stdin, never argv or a public RPC result. Changing
 relay requires its own credential. Mobile clients cannot configure the host.
 Settings › Connections shows readiness, errors and connected-phone count, and opens

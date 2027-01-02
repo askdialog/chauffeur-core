@@ -54,7 +54,7 @@ Architecture: amd64
 Maintainer: Chauffeur <support@askdialog.com>
 Section: devel
 Priority: optional
-Depends: libc6 (>= 2.39), libstdc++6, libgcc-s1, libwebkit2gtk-4.1-0, libgtk-3-0t64, libasound2t64, libayatana-appindicator3-1, libssl3t64, ca-certificates, git, xdg-utils
+Depends: libc6 (>= 2.39), libstdc++6, libgcc-s1, libwebkit2gtk-4.1-0, libgtk-3-0t64, libasound2t64, libayatana-appindicator3-1, libssl3t64, ca-certificates, git, xdg-utils, libsecret-tools
 Recommends: bubblewrap, socat, gnome-keyring
 Description: Workspaces and conversations for coding agents
  Includes the desktop client, CLI, daemon, agent sidecar and mobile host.

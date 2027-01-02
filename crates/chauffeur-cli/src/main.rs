@@ -2840,17 +2840,60 @@ async fn doctor() -> anyhow::Result<i32> {
                 "no systemd user session; the desktop can still start the daemon on demand".into()
             },
         );
-        let secrets = run("busctl", &["--user", "--no-pager", "list"])
-            .is_some_and(|services| services.contains("org.freedesktop.secrets"));
+        use linear_key::Store;
+        let mut found_in_keyring = false;
+        let home = Home::from_env();
+        for (label, service, file) in [
+            (
+                "mobile relay credential",
+                "chauffeur-mobile-relay",
+                "mobile-relay-token",
+            ),
+            (
+                "Google sign-in",
+                "chauffeur-office",
+                "office-google-refresh-token",
+            ),
+        ] {
+            match linear_key::mobile_store(&home.home, service, file) {
+                Some(Store::Keyring) => {
+                    found_in_keyring = true;
+                    check(true, false, label, "system keyring".into());
+                }
+                Some(Store::File(0o600)) => check(
+                    true,
+                    false,
+                    label,
+                    "file readable only by you (0600)".into(),
+                ),
+                Some(Store::File(mode)) => check(
+                    false,
+                    false,
+                    label,
+                    format!("file ({mode:04o}), expected 0600"),
+                ),
+                None => {}
+            }
+        }
+        let tool = found_in_keyring
+            || std::process::Command::new("secret-tool")
+                .arg("--help")
+                .output()
+                .is_ok();
+        let secrets = found_in_keyring
+            || tool
+                && run("busctl", &["--user", "--no-pager", "list"])
+                    .is_some_and(|services| services.contains("org.freedesktop.secrets"));
         check(
             secrets,
             false,
             "Secret Service",
-            if secrets {
-                "available; unlock your desktop keyring if a login cannot be saved".into()
+            if !tool {
+                "install libsecret-tools to use the system keyring; otherwise keys use private files".into()
+            } else if secrets {
+                "system keyring available; if saving fails, keys use private files".into()
             } else {
-                "start and unlock GNOME Keyring or another Secret Service provider to save logins"
-                    .into()
+                "could not confirm a system keyring; without one, keys use private files".into()
             },
         );
         let display = std::env::var_os("WAYLAND_DISPLAY").or_else(|| std::env::var_os("DISPLAY"));

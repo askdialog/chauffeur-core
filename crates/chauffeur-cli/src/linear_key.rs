@@ -17,25 +17,55 @@ pub fn stored() -> bool {
 /// Whether a key is stored.
 #[cfg(not(target_os = "macos"))]
 pub fn stored() -> bool {
+    in_keyring(SERVICE) || config_file("linear-api-key").is_some_and(|path| path.is_file())
+}
+
+#[cfg(target_os = "linux")]
+pub enum Store {
+    Keyring,
+    File(u32),
+}
+
+#[cfg(target_os = "linux")]
+pub fn mobile_store(home: &std::path::Path, service: &str, file: &str) -> Option<Store> {
+    let user = std::path::PathBuf::from(std::env::var_os("HOME")?).join(".chauffeur");
+    // Match Secrets::for_paths and the daemon's read order. Installing secret-tool does
+    // not migrate a credential that was saved before a keyring became available.
+    let path = if user != home || home.join("worker").is_file() {
+        home.join("secrets").join(file)
+    } else if in_keyring(service) {
+        return Some(Store::Keyring);
+    } else {
+        config_file(file)?
+    };
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = path.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return None;
+    }
+    Some(Store::File(metadata.permissions().mode() & 0o777))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn in_keyring(service: &str) -> bool {
     Command::new("secret-tool")
-        .args(["lookup", "service", SERVICE])
+        .args(["lookup", "service", service])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .is_ok_and(|output| output.status.success() && !output.stdout.trim_ascii().is_empty())
-        || key_file().is_some_and(|path| path.is_file())
 }
 
 /// Where the key goes on Linux when no Secret Service runs; the daemon reads it there.
 #[cfg(not(target_os = "macos"))]
-fn key_file() -> Option<std::path::PathBuf> {
+fn config_file(file: &str) -> Option<std::path::PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".config"))
         })?;
-    Some(config.join("chauffeur/linear-api-key"))
+    Some(config.join("chauffeur").join(file))
 }
 
 /// Reads a line from the terminal without echoing it (or from standard input when piped).
