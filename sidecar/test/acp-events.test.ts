@@ -202,4 +202,16 @@ group("decide", () => {
     expect(decide(edit(join(folder, "home.html")), design)).toEqual({ type: "allow" });
     expect(decide(edit("/w/web/a.ts"), design).type).toBe("deny");
   });
+
+  test("where the agent only reads, an outside tool asks the user, and Chauffeur's own do not", () => {
+    const outside = describe({ toolCallId: "1", title: "mcp_linear.create_issue", kind: "other", rawInput: { title: "Broken cart" } });
+    const own = describe({ toolCallId: "2", title: "mcp_chauffeur.read_board", kind: "other", rawInput: {} });
+    expect(outside.name).toBe("mcp__linear__create_issue");
+    for (const reading of [{ ...context, readOnly: true }, { ...context, designDir: "/w/.chauffeur/designs/c1" }]) {
+      for (const mode of ["auto", "accept_edits", "bypass_permissions"] as const) {
+        expect(decide(outside, { ...reading, mode })).toEqual({ type: "ask" });
+        expect(decide(own, { ...reading, mode })).toEqual({ type: "allow" });
+      }
+    }
+  });
 });

@@ -70,6 +70,8 @@ export function decide(tool: AcpToolCall, context: PermissionContext): Decision 
   // A browser tool that gives the page local files: the mode decides, as for other MCP tools.
   const own = tool.name.startsWith(CHAUFFEUR_TOOL_PREFIX);
   if (own && !context.designDir && !givesFiles(tool.name.slice(CHAUFFEUR_TOOL_PREFIX.length))) return ALLOW;
+  // An outside tool may write where it leads, which nothing here tells: where the agent only reads, the user decides.
+  const reads: Decision = tool.name.startsWith("mcp__") && !own ? ASK : ALLOW;
   // A call the agent said nothing of (Vibe names one by its tool alone when it has not announced
   // it): no guard can read it, so the user decides.
   if (tool.kind === null && tool.title === null) return ASK;
@@ -111,12 +113,12 @@ export function decide(tool: AcpToolCall, context: PermissionContext): Decision 
       return ALLOW;
     }
     if (command !== undefined) return writesOutsideTheCheckout(command) ? deny(DESIGN_READ_ONLY_DENIAL) : ASK;
-    return ALLOW;
+    return reads;
   }
   if (context.readOnly) {
     if (edits) return deny(EXPLORATION_EDIT_DENIAL);
     if (command !== undefined) return writesOutsideTheCheckout(command) ? deny(READ_ONLY_DENIAL) : ASK;
-    return ALLOW;
+    return reads;
   }
   const mode = context.mode;
   if (mode === "bypass_permissions") return ALLOW;
