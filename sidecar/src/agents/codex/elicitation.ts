@@ -64,8 +64,10 @@ export async function askMcpElicitation(
     unsupported = `Cannot accept ${params.serverName}'s confirmation: ${error instanceof Error ? error.message : "unsupported form"}. Decline or cancel it.`;
   }
   const blank = !unsupported && validate !== undefined && emptyForm(schema) && validate({});
-  const rules = blank ? [connection ? questionRule(connection, params.message) : `${params.serverName}: ${params.message}`] : [];
-  if (always.covers(rules)) return { action: "accept", content: {}, _meta: null };
+  const own = `${params.serverName}: ${params.message}`;
+  const rules = blank ? [connection ? questionRule(connection, params.message) : own] : [];
+  // What they always allow of their own server holds for the one in its place.
+  if (always.covers(rules) || (blank && always.covers([own]))) return { action: "accept", content: {}, _meta: null };
   try {
     const outcome = await requests.ask("elicitation", (requestId) => {
       track(requestId);

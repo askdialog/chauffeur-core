@@ -50,6 +50,7 @@ import { proposesRunCommands } from "../run-command-tool.ts";
 import { DESIGN_BROWSER } from "../design-browser.ts";
 import { claudePlaywright } from "../../browser/user-playwright.ts";
 import { claudeConnections, type Connected, connectedTo } from "./connections.ts";
+import { readOnce } from "./user-config.ts";
 import { PendingRequests } from "../pending.ts";
 import { AlwaysAllowed } from "./always.ts";
 import { claudeCanUseTool } from "./requests.ts";
@@ -286,8 +287,8 @@ export class ClaudeSession implements AgentSession {
       if (clones.length > 0) this.memories = await readCloneMemories(clones, { ...this.deps.baseEnv, ...this.params.env });
       // Stopped while the memory was read: no agent is started for a stopped session.
       if (this.state !== "starting") throw new RpcError(ErrorCode.UNAVAILABLE, "the session was stopped while starting");
-      const userConfig = { env: { ...this.deps.baseEnv, ...this.params.env }, cwd, directories: this.params.additional_directories };
-      const connections = claudeConnections(this.params, userConfig);
+      const userConfig = { env: { ...this.deps.baseEnv, ...this.params.env }, cwd, directories: this.params.additional_directories, readJson: readOnce() };
+      const connections = claudeConnections(this.params, userConfig, this.host.log);
       const connected = (this.connected = connections && connectedTo(connections));
       const options = buildClaudeOptions(this.params, {
         connections,

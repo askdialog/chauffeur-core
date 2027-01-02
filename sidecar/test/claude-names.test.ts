@@ -1,6 +1,6 @@
 // A connected tool goes by the name of the user's own in a Claude session: what that is worth hangs
-// on Claude Code (which of two servers of one name it takes, what a refusal matches, how it names a
-// plugin's), and changes with it. So these ask the real one.
+// on Claude Code (which of their servers it starts, which of two of one name it takes, what a refusal
+// matches, how it names a plugin's), and changes with it. So these ask the real one.
 
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
@@ -33,25 +33,29 @@ async function tools(connections: SessionConnection[]) {
 }
 const ofServer = (name: string) => ["create_issue", "delete_issue", "get_issue"].map((tool) => `mcp__${name}__${tool}`);
 
+/** A plugin of theirs that brings the service, on. */
+const plugged = (url: string) => {
+  const [plugin, lastUpdated] = [{ name: "linear", version: "1.0.0" }, "2027-01-01T00:00:00.000Z"];
+  return {
+    "config/settings.json": { enabledPlugins: { "linear@market": true } },
+    "config/plugins/known_marketplaces.json": { market: { source: { source: "directory", path: world.at("market") }, installLocation: world.at("market"), lastUpdated } },
+    "config/plugins/installed_plugins.json": { version: 2, plugins: { "linear@market": [{ scope: "user", installPath: world.at("market/linear"), version: "1.0.0", installedAt: lastUpdated, lastUpdated }] } },
+    "market/.claude-plugin/marketplace.json": { name: "market", owner: { name: "them" }, plugins: [{ ...plugin, source: "./linear" }] },
+    "market/linear/.claude-plugin/plugin.json": plugin,
+    "market/linear/.mcp.json": { linear: { type: "http", url } },
+  };
+};
+
 test.skipIf(!installed)("takes the place of their server, program or plugin, its tools by the same names", async () => {
-  const plugin = { name: "linear", version: "1.0.0" };
+  const at = { type: "http", url: service.url };
   const program = { command: process.execPath, args: [world.at("program.js"), service.url] };
   for (const [name, files] of [
-    ["linear", { "config/.claude.json": { mcpServers: { linear: { type: "http", url: service.url } } } }],
-    ["my_issues", { "config/.claude.json": { mcpServers: { "my issues": { type: "http", url: service.url } } } }],
+    ["linear", { "config/.claude.json": { mcpServers: { linear: at } } }],
+    ["my_issues", { "config/.claude.json": { mcpServers: { "my issues": at } } }],
     ["linear", { "config/.claude.json": { mcpServers: { linear: program } } }],
-    [
-      "plugin_linear_linear",
-      {
-        "config/.claude.json": {},
-        "config/settings.json": { enabledPlugins: { "linear@market": true } },
-        "config/plugins/known_marketplaces.json": { market: { source: { source: "directory", path: world.at("market") }, installLocation: world.at("market"), lastUpdated: "2027-01-01T00:00:00.000Z" } },
-        "config/plugins/installed_plugins.json": { version: 2, plugins: { "linear@market": [{ scope: "user", installPath: world.at("market/linear"), version: "1.0.0", installedAt: "2027-01-01T00:00:00.000Z", lastUpdated: "2027-01-01T00:00:00.000Z" }] } },
-        "market/.claude-plugin/marketplace.json": { name: "market", owner: { name: "them" }, plugins: [{ ...plugin, source: "./linear" }] },
-        "market/linear/.claude-plugin/plugin.json": plugin,
-        "market/linear/.mcp.json": { linear: { type: "http", url: service.url } },
-      },
-    ],
+    ["plugin_linear_linear", { "config/.claude.json": {}, ...plugged(service.url) }],
+    // Hidden by theirs at its address, the plugin's stays so.
+    ["linear", { "config/.claude.json": { mcpServers: { linear: at } }, ...plugged(service.url) }],
   ] as Array<[string, Record<string, unknown>]>) {
     world.write(files);
     expect(await tools([])).toEqual(ofServer(name));
@@ -94,41 +98,39 @@ test.skipIf(!installed)("what the user's hooks, rules, skills and subagents say 
   expect(service.called).toEqual([]);
 });
 
-test.skipIf(!installed)("leaves their name to a repo's server of another service they did not refuse, and to one they turned off: here, or in their settings", async () => {
-  const repo = mcpServer();
-  const theirs = { mcpServers: { linear: { type: "http", url: service.url } } };
-  world.write({
-    "config/.claude.json": theirs,
-    "config/settings.json": { enableAllProjectMcpServers: true },
-    "work/.mcp.json": { mcpServers: { linear: { type: "http", url: repo.url } } },
-  });
-  expect(await tools([connection])).toEqual([...ofServer("chauffeur-linear"), ...ofServer("linear")]);
-  expect(repo.asked).toContain("tools/list");
-  repo.asked.length = 0;
-  world.write({ "work/.claude/settings.local.json": { disabledMcpjsonServers: ["linear"] } });
-  expect(await tools([connection])).toEqual(ofServer("linear"));
-  expect(repo.asked).toEqual([]);
-  repo.stop();
-
-  world.write({ "work/.mcp.json": {}, "config/.claude.json": { ...theirs, projects: { [world.at("work")]: { disabledMcpServers: ["linear"] } } } });
-  expect(await tools([])).toEqual([]);
-  expect(await tools([connection])).toEqual(ofServer("chauffeur-linear"));
-  world.write({ "config/.claude.json": theirs, "config/settings.json": { deniedMcpServers: [{ serverName: "linear" }] } });
-  expect(await tools([])).toEqual([]);
-  expect(await tools([connection])).toEqual(ofServer("chauffeur-linear"));
-  expect(service.asked).toEqual([]);
+test.skipIf(!installed)("goes by Chauffeur's name when theirs is not one that Claude Code starts, and only then", async () => {
+  const other = mcpServer();
+  const [at, elsewhere] = [service, other].map(({ url }) => ({ mcpServers: { linear: { type: "http", url } } }));
+  const [state, settings, folder, local] = ["config/.claude.json", "config/settings.json", "work/.mcp.json", "work/.claude/settings.local.json"] as const;
+  const here = (more: object) => ({ projects: { [world.at("work")]: more } });
+  for (const [why, files, today, then] of [
+    ["the folder's has its name", { [state]: at, [folder]: elsewhere }, ["linear"], ["chauffeur-linear", "linear"]],
+    ["the folder's, which they refused", { [state]: at, [folder]: elsewhere, [local]: { disabledMcpjsonServers: ["linear"] } }, ["linear"], ["linear"]],
+    ["the folder's, under one for this folder alone", { [state]: here(at as object), [folder]: elsewhere }, ["linear"], ["linear"]],
+    ["off in this folder", { [state]: { ...at, ...here({ disabledMcpServers: ["linear"] }) } }, [], ["chauffeur-linear"]],
+    ["refused by its name", { [state]: at, [settings]: { deniedMcpServers: [{ serverName: "linear" }] } }, [], ["chauffeur-linear"]],
+    ["refused by its address, here", { [state]: at, [local]: { deniedMcpServers: [{ serverUrl: service.url.replace("mcp", "*") }] } }, [], ["chauffeur-linear"]],
+    ["in a repo's file, beside the folder", { [state]: {}, "repo/.mcp.json": at }, [], ["chauffeur-linear"]],
+  ] as Array<[string, Record<string, unknown>, string[], string[]]>) {
+    world.write({ [settings]: {}, [folder]: {}, [local]: {}, ...files });
+    expect([why, await tools([])]).toEqual([why, today.flatMap(ofServer)]);
+    service.asked.length = 0;
+    expect([why, await tools([connection]), service.asked]).toEqual([why, then.flatMap(ofServer), []]);
+  }
+  other.stop();
 });
 
-test.skipIf(!installed)("is let in by a list of the only servers they allow, by name or by address, and shuts none of the others out", async () => {
-  const notes = mcpServer();
-  const servers = { linear: { type: "http", url: service.url }, notes: { type: "http", url: notes.url } };
-  const listed = { name: [{ serverName: "linear" }, { serverName: "notes" }], address: [{ serverUrl: service.url }, { serverUrl: notes.url }] };
-  for (const allowedMcpServers of [undefined, listed.name, listed.address]) {
-    world.write({ "config/.claude.json": { mcpServers: servers }, "config/settings.json": { allowedMcpServers } });
-    expect(await tools([connection])).toEqual([...ofServer("linear"), ...ofServer("notes")]);
+test.skipIf(!installed)("leaves them what they have where it could not replace it to the letter: two of theirs, or a list of the only servers they allow", async () => {
+  const at = { type: "http", url: service.url };
+  for (const [files, names] of [
+    [{ "config/.claude.json": { mcpServers: { linear: at, tracker: at } } }, ["linear", "tracker"]],
+    [{ "config/.claude.json": { mcpServers: { linear: { ...at, url: `${at.url}/my-team` } } } }, ["linear"]],
+    [{ "config/.claude.json": { mcpServers: { linear: at } }, "config/settings.json": { allowedMcpServers: [{ serverUrl: service.url }] } }, ["linear"]],
+  ] as Array<[Record<string, unknown>, string[]]>) {
+    world.write({ "config/settings.json": {}, ...files });
+    for (const connections of [[], [connection]]) expect(await tools(connections)).toEqual(names.flatMap(ofServer));
   }
-  expect(service.asked).toEqual([]);
-  notes.stop();
+  expect(gateway.asked).toEqual([]);
 });
 
 test.skipIf(!installed)("refusing the connector of their claude.ai account spares the one that takes its tools' name", async () => {

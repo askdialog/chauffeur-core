@@ -1,116 +1,94 @@
-// What a Vibe session is told of the tools connected once for every agent (../connections.ts):
-// their servers, and variables of this session's environment alone that turn the user's own server of
-// the same service off and carry over what they decided for it. Vibe names a tool by its server, in
-// two ways: its permission is kept under `my-linear_create_issue`, while the lists of the tools it
-// hides or shows read `my_linear_create_issue`, whatever is no identifier's character being `_`.
+// What a Vibe session is told of the tools connected once for every agent (../connections.ts): their
+// servers, each in the place of the user's own by taking its name. Vibe ranks what it is given for a
+// session above its files and merges servers by their name, so theirs is not started, and their
+// permissions, their lists of tools, their expressions and their hooks name the one there now.
 
+import { join } from "node:path";
+import { readToml } from "../../browser/user-playwright.ts";
+import type { Logger } from "../../log.ts";
 import type { SessionConnection, SessionStartParams } from "../../protocol.ts";
 import type { McpServerSpec } from "../acp/protocol.ts";
-import { type Decisions, freeName, inPlaceOf, inUse, keptRule, leftOf, together } from "../connections.ts";
-import { byName, environment, named, table, type VibeConfigContext, vibeSetting, withoutServers } from "./user-config.ts";
+import { limitOf, nameFor, reaches, type Theirs } from "../connections.ts";
 
 export interface VibeConnections {
   servers: McpServerSpec[];
   env: Record<string, string>;
-  /** The chat's earlier Always allow answers about the user's servers, for the ones in their place. */
-  always: string[];
   /** The connection of each server, by the name it goes by in this session. */
   named: Map<string, SessionConnection>;
 }
 
-/** A way the user already had to a service: how the names of its tools begin, those its own entry hides, and whether it is on. */
-interface Way {
-  prefix: string;
-  hidden: string[];
-  on: boolean;
+interface VibeConfigContext {
+  env: Record<string, string | undefined>;
+  /** The session's folder: of a repo it is given beside, Vibe reads no settings. */
+  cwd: string;
 }
 
-export function vibeConnections(params: SessionStartParams, context: VibeConfigContext): VibeConnections {
+/** An entry of Vibe's `mcp_servers` or `connectors`. */
+type Entry = Record<string, unknown> & { name: string };
+
+export function vibeConnections(params: SessionStartParams, context: VibeConfigContext, log: Logger): VibeConnections {
+  const told: VibeConnections = { servers: [], env: {}, named: new Map() };
   const connections = params.connections ?? [];
-  const told: VibeConnections = { servers: [], env: {}, always: [], named: new Map() };
   if (connections.length === 0) return told;
-  const tools: Record<string, { permission: string }> = {};
-  const refused: string[] = [];
-  const shown: string[] = [];
-  const off: Array<{ name: string; disabled: true }> = [];
-  const hiding = vibeSetting(context, "disabled_tools").flatMap(strings);
-  // The only tools Vibe shows, when the user listed them: the last place to give the list replaces the others'.
-  const only = strings(vibeSetting(context, "enabled_tools").at(-1));
-  const servers = byName(context, "mcp_servers");
+  const servers = entriesOf(context, "mcp_servers");
+  const connectors = entriesOf(context, "connectors");
+  const hidden: string[] = [];
   for (const connection of connections) {
-    const { id, url, token } = connection;
-    const name = freeName(connection.name, servers.map((server) => alias(server.name)));
+    const own = servers.filter((server) => server.disabled !== true && reaches(connection, server));
+    const account = connectors.filter(({ name, disabled }) => disabled !== true && name.toLowerCase() === connection.id);
+    const theirs: Theirs[] = [
+      ...own.map((server) => ({ name: server.name, unlike: unlike(server) })),
+      ...account.map(() => ({ unlike: "it is a connector of their Mistral account, whose tools go by names no server has" })),
+    ];
+    const others = servers.filter((server) => !own.includes(server)).map((server) => server.name);
+    const name = nameFor(connection, theirs, others, log);
+    if (!name) continue;
     told.named.set(name, connection);
-    told.servers.push({ type: "http", name, url, headers: [{ name: "Authorization", value: `Bearer ${token}` }] });
-    const own = servers.filter((server) => inPlaceOf([connection], server));
-    // The service in the user's Mistral account, which Vibe lists by name alone.
-    const account = byName(context, "connectors").filter((connector) => connector.name.toLowerCase() === id);
-    off.push(...account.map((connector) => ({ name: connector.name, disabled: true as const })));
-    const way = (start: string, entry: Record<string, unknown>): Way => ({ prefix: `${start}_`, hidden: strings(entry.disabled_tools), on: entry.disabled !== true });
-    const ways = [...own.map((server) => way(alias(server.name), server)), ...account.map((connector) => way(`connector_${connector.name}`, connector))];
-    const used = inUse(ways.map((each) => ({ ...each, ...decisions(context, each, hiding) })));
-    const { allow, ask, deny } = together(used);
-    for (const tool of allow) tools[`${name}_${tool}`] = { permission: "always" };
-    for (const tool of ask) tools[`${name}_${tool}`] = { permission: "ask" };
-    for (const tool of deny) if (isName(tool)) tools[`${name}_${tool}`] = { permission: "never" };
-    const listed = identifier(`${name}_`);
-    refused.push(...deny.map((tool) => listed + (isName(tool) ? identifier(tool) : tool)), ...expressions(hiding, used, listed));
-    shown.push(...used.flatMap((each) => toolsIn(only, each)).map((tool) => listed + tool), ...expressions(only, used, listed));
-    for (const server of own) told.always.push(...(params.always_allow ?? []).flatMap((rule) => toolOf(rule, server.name) ?? []).map((tool) => keptRule(connection, tool)));
+    told.servers.push({ type: "http", name, url: connection.url, headers: [{ name: "Authorization", value: `Bearer ${connection.token}` }] });
+    // What their entry hides goes with it, unlike the lists, which read a name as an identifier.
+    hidden.push(...own.flatMap((server) => strings(server.disabled_tools)).map((tool) => identifier(`${name}_${tool}`)));
   }
-  const give = (key: string, value: unknown) => (told.env[`VIBE_${key.toUpperCase()}`] = JSON.stringify(value));
-  Object.assign(told.env, withoutServers(context, (server) => inPlaceOf(connections, server) !== undefined));
-  if (off.length > 0) give("connectors", [...named(environment(context, "connectors")).filter(({ name }) => !off.some((each) => each.name === name)), ...off]);
-  if (Object.keys(tools).length > 0) give("tools", { ...table(environment(context, "tools")), ...tools });
-  if (refused.length > 0) give("disabled_tools", [...strings(environment(context, "disabled_tools")), ...refused]);
-  if (shown.length > 0) give("enabled_tools", [...only, ...shown]);
+  if (hidden.length > 0) told.env.VIBE_DISABLED_TOOLS = JSON.stringify([...strings(environment(context, "disabled_tools")), ...hidden]);
   return told;
+}
+
+/** Why Chauffeur's would not be this server of theirs to the letter. */
+function unlike(server: Entry): string | undefined {
+  // Vibe merges by the name as written, then writes it its way: it would refuse to start on two that became one.
+  if (!/^[A-Za-z0-9]([\w-]*[A-Za-z0-9])?$/.test(server.name)) return "Vibe writes its name in another way";
+  // A server given to a session has none of these.
+  const more = ["prompt", "sampling_enabled", "tool_timeout_sec"].filter((key) => server[key]);
+  return more.length > 0 ? `it sets ${more.join(" and ")}` : limitOf(server);
 }
 
 /** The connection a call is for and its tool, by the name Vibe gives that. */
 export function connectedTool({ named }: VibeConnections, call: string): { connection: SessionConnection; tool: string } | undefined {
   for (const [name, connection] of named) {
-    const tool = toolOf(call, name);
-    if (tool) return { connection, tool };
+    const start = `mcp__${identifier(name)}__`;
+    if (call.startsWith(start)) return { connection, tool: call.slice(start.length) };
   }
   return undefined;
 }
 
-/** The tool of a server a call is for (`mcp__chauffeur_linear__create_issue`), if it is for that server. */
-function toolOf(call: string, server: string): string | undefined {
-  const start = `mcp__${identifier(server)}__`;
-  return call.startsWith(start) ? call.slice(start.length) : undefined;
+/** A name as Vibe writes it in a tool call: `mcp_my_linear.create_issue`. */
+const identifier = (name: string): string => name.replace(/\W/g, "_");
+
+/** The servers or connectors Vibe has: the user's file, the folder's, their environment's. Of two by one name, the last place's replaces the other. */
+function entriesOf(context: VibeConfigContext, key: "mcp_servers" | "connectors"): Entry[] {
+  const home = context.env.VIBE_HOME ?? join(context.env.HOME ?? "/", ".vibe");
+  const files = [join(home, "config.toml"), join(context.cwd, ".vibe", "config.toml")];
+  const lists = [...files.map((file) => (readToml(file) as Record<string, unknown> | undefined)?.[key]), environment(context, key)];
+  const named = lists.flat().filter((entry): entry is Entry => typeof (entry as Entry | undefined)?.name === "string");
+  return [...new Map(named.map((entry) => [entry.name, entry])).values()];
 }
 
-function decisions(context: VibeConfigContext, way: Way, hiding: string[]): Decisions {
-  const { prefix, hidden } = way;
-  const set = new Map<string, unknown>();
-  for (const [tool, config] of vibeSetting(context, "tools").flatMap((tools) => Object.entries(table(tools)))) {
-    const { permission } = table(config);
-    if (tool.startsWith(prefix) && permission !== undefined) set.set(tool.slice(prefix.length), permission);
+/** A setting as the session's environment already gives it, in JSON. */
+function environment(context: VibeConfigContext, key: string): unknown {
+  try {
+    return JSON.parse(context.env[`VIBE_${key.toUpperCase()}`] ?? "");
+  } catch {
+    return undefined;
   }
-  const having = (permission: string) => [...set].filter(([, value]) => value === permission).map(([tool]) => tool);
-  return { allow: having("always"), ask: having("ask"), deny: [...having("never"), ...hidden, ...toolsIn(hiding, way)] };
 }
-
-/** The tools of a server that the patterns of a list cover (`issues_delete_*`: `delete_*`). Vibe compares without case. */
-const toolsIn = (filters: string[], { prefix }: Way): string[] =>
-  filters.flatMap((filter) => leftOf(filter.trim().toLowerCase(), identifier(prefix).toLowerCase()));
-
-/** Whether it is one tool's name, rather than a pattern of several. */
-const isName = (tool: string): boolean => !/[*?[]/.test(tool);
-
-/** The expressions of a list that name a server of the user's (`re:^issues_delete_.*`), said of the connected one's tools. */
-function expressions(filters: string[], ways: Way[], listed: string): string[] {
-  const asked = filters.map((filter) => filter.trim()).filter((filter) => filter.startsWith("re:"));
-  const said = ways.flatMap(({ prefix }) => asked.map((filter) => filter.replace(new RegExp(identifier(prefix), "gi"), listed)));
-  return said.filter((filter) => !asked.includes(filter));
-}
-
-/** A name as Vibe writes it in a tool call: `mcp_chauffeur_linear.create_issue`. */
-export const identifier = (name: string): string => name.replace(/[^A-Za-z0-9_]/g, "_");
-
-/** A server's name as Vibe reads it from its settings. */
-const alias = (name: string): string => name.replace(/[^A-Za-z0-9_-]/g, "_").replace(/^[_-]+|[_-]+$/g, "");
 
 const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter((item) => typeof item === "string") : []);

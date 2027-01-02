@@ -1,128 +1,93 @@
-// The user's own Claude Code configuration as it holds for a session, for what Chauffeur leaves out
-// of it or carries over (browser/user-playwright.ts, connections.ts). Read when the session starts,
-// never written.
+// The servers Claude Code starts in a session besides those Chauffeur gives it, as the user's files
+// say: for the tools Chauffeur connected, which take the place of one of them (connections.ts). Read
+// when the session starts, never written.
 
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Decisions } from "../connections.ts";
-
-export interface ClaudeConfigContext {
-  env: Record<string, string | undefined>;
-  /** The session's folder. */
-  cwd: string;
-  /** The workspace's repos, whose `.mcp.json` Claude Code reads. */
-  directories: string[];
-  /** Overridable in tests; undefined when the file is missing or unreadable. */
-  readJson?: (path: string) => unknown;
-}
+import { type ClaudeConfigContext, field, readJson } from "../../browser/user-playwright.ts";
 
 /** A server by the name Claude Code gives it, and its declaration. */
 export type NamedServer = [name: string, declaration: unknown];
 
-/** `~/.claude.json`: the user's servers, and what Claude Code remembers of each folder. */
-export function claudeState(context: ClaudeConfigContext): unknown {
-  const folder = context.env.CLAUDE_CONFIG_DIR ?? context.env.HOME;
-  return folder ? read(context, join(folder, ".claude.json")) : undefined;
+export interface ClaudeServers {
+  /** The user's and the folder's that are on. */
+  own: NamedServer[];
+  /** Those of the plugins that are on (`plugin:linear:linear`). */
+  plugins: NamedServer[];
+  /** The connectors of their claude.ai account that are on (`claude.ai Linear`), of which their files have the name alone. */
+  connectors: string[];
+  /** The names they turned off or refused: Claude Code holds back any server by one of them, whoever gives it. */
+  off: string[];
+  /** Whether a list says which servers alone Claude Code may use. */
+  listed: boolean;
 }
 
-/** What Claude Code remembers of the session's folder: its local servers, what the user answered of it. */
-function folderState(context: ClaudeConfigContext): unknown {
-  return field(field(claudeState(context), "projects"), context.cwd);
+/** Where an organization's settings are, which hold over the user's. */
+const MANAGED = process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code";
+
+export function claudeServers(context: ClaudeConfigContext): ClaudeServers {
+  const { env, cwd } = context;
+  const read = (...path: string[]) => (context.readJson ?? readJson)(join(...path));
+  const home = env.CLAUDE_CONFIG_DIR ?? join(env.HOME ?? "/", ".claude");
+  const state = read(env.CLAUDE_CONFIG_DIR ?? env.HOME ?? "/", ".claude.json");
+  const folder = field(field(state, "projects"), cwd);
+  const settings = [read(home, "settings.json"), read(cwd, ".claude", "settings.json"), read(cwd, ".claude", "settings.local.json"), read(MANAGED, "managed-settings.json")];
+  const set = (key: string) => settings.map((each) => field(each, key)).filter((value) => value !== undefined);
+
+  const refusals = set("deniedMcpServers").flat();
+  const off = strings([field(folder, "disabledMcpServers"), refusals.map((refusal) => field(refusal, "serverName"))]);
+  const on = ([name, declaration]: NamedServer) => !off.includes(name) && !refusals.some((refusal) => refuses(refusal, declaration));
+
+  // Of two by one name Claude Code starts the last of these, where one they refused of the folder's file is none.
+  const refused = strings([field(folder, "disabledMcpjsonServers"), set("disabledMcpjsonServers")]);
+  const shared = entries(field(read(cwd, ".mcp.json"), "mcpServers")).filter(([name]) => !refused.includes(name));
+  const own = new Map([...entries(field(state, "mcpServers")), ...shared, ...entries(field(folder, "mcpServers"))]);
+
+  const plugins: Record<string, unknown> = Object.assign({}, ...set("enabledPlugins"));
+  const installed = entries(field(read(home, "plugins", "installed_plugins.json"), "plugins")).filter(([id]) => plugins[id] === true);
+  const brought = installed.flatMap(([id, installs]) => {
+    const folders = strings([installs].flat().map((install) => field(install, "installPath")));
+    const servers = folders.flatMap((path) => serversOf(read(path, ".mcp.json"), read(path, ".claude-plugin", "plugin.json")));
+    return servers.map(([name, declaration]): NamedServer => [`plugin:${id.split("@")[0]}:${name}`, declaration]);
+  });
+
+  const connected = !set("disableClaudeAiConnectors").includes(true) && env.ENABLE_CLAUDEAI_MCP_SERVERS !== "false";
+  return {
+    own: [...own].filter(on),
+    plugins: [...new Map(brought)].filter(on),
+    connectors: connected ? strings(field(state, "claudeAiMcpEverConnected")).filter((name) => !off.includes(name)) : [],
+    off,
+    listed: set("allowedMcpServers").length > 0,
+  };
 }
 
-/** The user's own `settings.json`. */
-export function userSettings(context: ClaudeConfigContext): unknown {
-  const folder = configFolder(context);
-  return folder ? read(context, join(folder, "settings.json")) : undefined;
-}
+/** A plugin's servers: in its `.mcp.json`, with a table of them or not, and in its manifest. */
+const serversOf = (file: unknown, manifest: unknown): NamedServer[] => [...entries(field(file, "mcpServers") ?? file), ...entries(field(manifest, "mcpServers"))];
 
-/**
- * The servers Claude Code would start in this session: the user's, the local ones of the session's
- * folder, those of the `.mcp.json` of the folder and of each repo, but the ones the user refused.
- */
-export function claudeServers(context: ClaudeConfigContext): NamedServer[] {
-  const own = [claudeState(context), folderState(context)];
-  const shared = [context.cwd, ...context.directories].map((dir) => read(context, join(dir, ".mcp.json")));
-  const refused = [folderState(context), ...folderSettings(context)].flatMap((each) => strings(field(each, "disabledMcpjsonServers")));
-  const declared = (files: unknown[]) => files.flatMap((file) => entries(field(file, "mcpServers")));
-  return [...declared(own), ...declared(shared).filter(([name]) => !refused.includes(name))];
-}
-
-/** The servers of the plugins the user installed (`plugin:linear:linear`), on in this folder or not: those of the plugins `which` picks. */
-export function claudePluginServers(context: ClaudeConfigContext, which: (id: string) => boolean = () => true): NamedServer[] {
-  const folder = configFolder(context);
-  const installed = folder && field(read(context, join(folder, "plugins", "installed_plugins.json")), "plugins");
-  return entries(installed).filter(([id]) => which(id)).flatMap(([id, installs]) =>
-    [installs].flat().flatMap((install) => {
-      const path = field(install, "installPath");
-      if (typeof path !== "string") return [];
-      const file = read(context, join(path, ".mcp.json"));
-      const manifest = read(context, join(path, ".claude-plugin", "plugin.json"));
-      return [field(file, "mcpServers") ?? file, field(manifest, "mcpServers")]
-        .flatMap(entries)
-        .map(([name, declaration]): NamedServer => [`plugin:${id.split("@")[0]}:${name}`, declaration]);
-    }),
-  );
-}
-
-/**
- * The servers the user turned off, by the name of each: in this folder, in their settings, or with
- * the plugin that brings it. Claude Code holds any server of such a name back, whoever gives it.
- */
-export function claudeServersOff(context: ClaudeConfigContext): string[] {
-  const settings = folderSettings(context);
-  const refused = settings.flatMap((each) => [field(each, "deniedMcpServers")].flat().map((server) => field(server, "serverName")));
-  const plugins: Record<string, unknown> = Object.assign({}, ...settings.map((each) => field(each, "enabledPlugins")));
-  return [
-    ...strings(field(folderState(context), "disabledMcpServers")),
-    ...strings(refused),
-    ...claudePluginServers(context, (id) => plugins[id] !== true).map(([name]) => name),
-  ];
-}
-
-/** The only servers Claude Code may use, as the user's settings or the folder's list them; undefined when none does. */
-export function claudeServersAllowed(context: ClaudeConfigContext): unknown[] | undefined {
-  const lists = folderSettings(context).map((settings) => field(settings, "allowedMcpServers")).filter(Array.isArray);
-  return lists.length > 0 ? lists.flat() : undefined;
-}
-
-/**
- * The permission rules of the user's settings that hold in this session: their own, the folder's and
- * the folder's local ones, where Always allow adds its own. As in Claude Code, a folder's shared
- * settings only allow once the user trusted the folder; what they ask or refuse holds at once.
- */
-export function claudeRules(context: ClaudeConfigContext): Decisions {
-  const all = folderSettings(context);
-  const trusted = field(folderState(context), "hasTrustDialogAccepted") === true;
-  const rules = (kind: keyof Decisions, files: unknown[]) => files.flatMap((settings) => strings(field(field(settings, "permissions"), kind)));
-  return { allow: rules("allow", trusted ? all : [all[0], all[2]]), ask: rules("ask", all), deny: rules("deny", all) };
-}
-
-/** The settings that hold in the session's folder, the last ranking highest: the user's own, the folder's shared ones, its local ones. */
-function folderSettings(context: ClaudeConfigContext): [user: unknown, shared: unknown, local: unknown] {
-  const folder = join(context.cwd, ".claude");
-  return [userSettings(context), read(context, join(folder, "settings.json")), read(context, join(folder, "settings.local.json"))];
-}
-
-function configFolder({ env }: ClaudeConfigContext): string | undefined {
-  return env.CLAUDE_CONFIG_DIR ?? (env.HOME ? join(env.HOME, ".claude") : undefined);
-}
-
-export function field(node: unknown, key: string): unknown {
-  return node && typeof node === "object" && Object.hasOwn(node, key) ? (node as Record<string, unknown>)[key] : undefined;
-}
-
-export function entries(table: unknown): Array<[string, unknown]> {
-  return table && typeof table === "object" && !Array.isArray(table) ? Object.entries(table) : [];
-}
-
-const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter((item) => typeof item === "string") : []);
-
-function read(context: ClaudeConfigContext, path: string): unknown {
-  if (context.readJson) return context.readJson(path);
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return undefined;
+/** Whether a refusal of theirs is of this server by its address, where `*` is any text, or by its exact command. Its name is read apart. */
+function refuses(refusal: unknown, declaration: unknown): boolean {
+  const [address, url] = [field(refusal, "serverUrl"), field(declaration, "url")];
+  if (typeof address === "string" && typeof url === "string") {
+    return new RegExp(`^${address.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`, "i").test(url);
   }
+  return Bun.deepEquals(field(refusal, "serverCommand"), commandOf(declaration) ?? null);
 }
+
+/** The command and arguments that start a server, for one that is a program. */
+export function commandOf(declaration: unknown): [string, ...string[]] | undefined {
+  const [program, args] = [field(declaration, "command"), field(declaration, "args")];
+  return typeof program === "string" ? [program, ...(Array.isArray(args) ? args.map(String) : [])] : undefined;
+}
+
+/** Reads each file once, for all that looks into them while a session starts. */
+export function readOnce(read = readJson): (path: string) => unknown {
+  const files = new Map<string, unknown>();
+  return (path) => {
+    if (!files.has(path)) files.set(path, read(path));
+    return files.get(path);
+  };
+}
+
+const entries = (table: unknown): NamedServer[] => Object.entries(Object(table));
+
+/** The strings of a list, and of the lists in it. */
+const strings = (list: unknown): string[] => [list].flat(3).filter((item) => typeof item === "string");

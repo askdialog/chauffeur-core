@@ -75,7 +75,7 @@ export class VibeSession implements AgentSession {
   private readonly clones: GuardedClone[];
   private tools: ToolsServer | undefined;
   /** What Vibe is told of the tools connected once for every agent. */
-  private connected: VibeConnections | undefined;
+  private connected: VibeConnections = { servers: [], env: {}, named: new Map() };
   private state: State = "new";
   private stopping: Promise<void> | undefined;
   private sessionId = "";
@@ -133,13 +133,14 @@ export class VibeSession implements AgentSession {
   async start(): Promise<SessionStartResult> {
     if (this.state !== "new") throw new RpcError(ErrorCode.CONFLICT, "session already started");
     this.state = "starting";
-    const { cwd } = this.params;
-    let env: Record<string, string | undefined> = { ...this.deps.baseEnv, ...this.params.env };
+    const base = { ...this.deps.baseEnv, ...this.params.env };
     // Given Chauffeur's browser, the user's own Playwright servers are not started in this session.
-    if (this.params.browser && !this.params.design_dir) env = { ...env, ...vibePlaywrightEnv({ env, cwd }) };
-    this.connected = vibeConnections(this.params, { env, cwd });
-    env = { ...env, ...this.connected.env };
-    for (const rule of this.connected.always) this.always.add(rule);
+    const user =
+      this.params.browser && !this.params.design_dir
+        ? { ...base, ...vibePlaywrightEnv({ env: base, cwd: this.params.cwd, directories: this.params.additional_directories }) }
+        : base;
+    this.connected = vibeConnections(this.params, { env: user, cwd: this.params.cwd }, this.host.log);
+    const env = { ...user, ...this.connected.env };
     // A resumed session takes no instructions, so no memory either.
     const clones = this.params.memory_clones ?? [];
     if (!this.params.resume_session_id && clones.length > 0) {
@@ -220,7 +221,7 @@ export class VibeSession implements AgentSession {
     });
     const version = init.agentInfo?.version;
     if (version && version !== VIBE_VERSION) this.host.log.warn(`vibe ${version} differs from the version Chauffeur was tried with (${VIBE_VERSION})`);
-    const mcpServers = [...this.mcpServers(), ...(this.connected?.servers ?? [])];
+    const mcpServers = [...this.mcpServers(), ...this.connected.servers];
     const directories = this.params.design_dir ? [] : this.params.additional_directories;
     let opened: NewSessionResponse;
     if (this.params.resume_session_id) {
@@ -615,7 +616,7 @@ export class VibeSession implements AgentSession {
     const tool = known && request.toolCall.rawInput == null ? known
       : describe({ kind: known?.kind, title: known?.title, ...request.toolCall });
     // Nothing is asked of a tool that only lets this session read, whatever the mode.
-    const connected = this.connected && connectedTool(this.connected, tool.name);
+    const connected = connectedTool(this.connected, tool.name);
     if (connected?.connection.reads_only) return select(request.options, "allow_once");
     const decision = decide(tool, {
       mode: this.mode,
@@ -645,10 +646,12 @@ export class VibeSession implements AgentSession {
       const once = request.options.find((option) => option.kind === "allow_once");
       if (once) return { outcome: "selected", optionId: once.optionId };
     }
-    // The daemon keeps one of a tool Chauffeur connected for each of Vibe's chats.
-    const always: AlwaysRule = connected ? { ...alwaysRule(tool), rule: keptRule(connected.connection, connected.tool), kept_in: "everywhere" } : alwaysRule(tool);
+    const own = alwaysRule(tool);
+    // The daemon keeps one of a tool Chauffeur connected for each of Vibe's chats. What this chat
+    // always allows of the user's own server holds for the one in its place.
+    const always: AlwaysRule = connected ? { ...own, rule: keptRule(connected.connection, connected.tool), kept_in: "everywhere" } : own;
     const { rule } = always;
-    if (this.always.has(rule)) return select(request.options, "allow_once");
+    if (this.always.has(rule) || this.always.has(own.rule)) return select(request.options, "allow_once");
     const outcome: Outcome = await this.requests.ask(
       "permission",
       (requestId) => ({ type: "permission_request", request_id: requestId, tool_name: tool.name, input: tool.input, title: tool.title, always: [always] }),

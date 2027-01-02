@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Agent, AgentSession, SessionHost } from "../src/agents/agent.ts";
-import { freeName, inPlaceOf, inUse, keptOf, keptRule, leftOf, together, withoutTokens } from "../src/agents/connections.ts";
+import { keptOf, keptRule, limitOf, nameFor, reaches, type Theirs, withoutTokens } from "../src/agents/connections.ts";
 import { parseStartParams } from "../src/dispatch.ts";
 import { automationToolRefusal } from "../src/guard/automation-guard.ts";
 import { unattendedToolRefusal } from "../src/guard/unattended-guard.ts";
@@ -41,7 +41,7 @@ describe("a session's start", () => {
 });
 
 describe("the user's own server of a connected service", () => {
-  const both = [LINEAR, SENTRY];
+  const services = (declaration: unknown) => [LINEAR, SENTRY].filter((connection) => reaches(connection, declaration)).map(({ id }) => id);
 
   test("is known by where it is reached, whatever the path, or by the address it hands its program", () => {
     for (const [declaration, id] of [
@@ -53,7 +53,7 @@ describe("the user's own server of a connected service", () => {
       [{ command: "npx mcp-remote https://mcp.linear.app/mcp" }, "linear"],
       [{ command: ["npx", "mcp-remote", "https://mcp.linear.app/mcp"] }, "linear"],
     ] as const) {
-      expect([declaration, inPlaceOf(both, declaration)?.id]).toEqual([declaration, id]);
+      expect([declaration, services(declaration)]).toEqual([declaration, [id]]);
     }
   });
 
@@ -69,48 +69,59 @@ describe("the user's own server of a connected service", () => {
       null,
       undefined,
     ]) {
-      expect([declaration, inPlaceOf(both, declaration)]).toEqual([declaration, undefined]);
+      expect([declaration, services(declaration)]).toEqual([declaration, []]);
     }
   });
-});
 
-describe("what the user decided for it", () => {
-  const own = { on: true, allow: ["get_issue"], ask: [], deny: ["delete_*"] };
-  const other = { on: true, allow: ["get_issue", "create_issue"], ask: ["create_*"], deny: [] };
-  const refused = { on: true, allow: ["update_issue"], ask: [], deny: ["*"] };
-  const off = { on: false, allow: ["update_issue"], ask: ["get_issue"], deny: ["get_*"] };
-
-  test("counts for the servers they use: none that is off, nor one refused whole, unless it is all they have on", () => {
-    expect(inUse([own, off, other, refused])).toEqual([own, other]);
-    expect(inUse([off, refused])).toEqual([refused]);
-    expect(inUse([off])).toEqual([]);
-  });
-
-  test("adds up over several, each keeping what it asks or refuses", () => {
-    expect(together([own, other])).toEqual({ allow: ["get_issue", "create_issue"], ask: ["create_*"], deny: ["delete_*"] });
-    expect(together([])).toEqual({ allow: [], ask: [], deny: [] });
-  });
-
-  test("keeps, of a pattern over several servers, what it says of this one's tools", () => {
-    for (const [pattern, left] of [
-      ["mcp__linear__create_issue", ["create_issue"]],
-      ["mcp__linear__*", ["*"]],
-      ["mcp__*", ["*"]],
-      ["*", ["*"]],
-      ["mcp__*__create_*", ["create_*", "_create_*", "*__create_*"]],
-      ["mcp__lin*", ["*"]],
-      ["mcp__sentry__*", []],
-      ["mcp__linear", []],
-      ["mcp__linear__", []],
+  test("has a limit of theirs when it is set for a part of the service, or its program is told more than where that is", () => {
+    for (const [limited, declaration] of [
+      [false, { url: "https://mcp.sentry.dev/mcp" }],
+      [false, { url: "https://mcp.sentry.dev/sse/" }],
+      [false, { url: "https://mcp.sentry.dev" }],
+      [false, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.sentry.dev/mcp"] }],
+      [false, { command: "sh -c", args: ["exec npx mcp-remote  https://mcp.sentry.dev/mcp"] }],
+      [true, { url: "https://mcp.sentry.dev/mcp/my-organization/my-project" }],
+      [true, { url: "https://mcp.sentry.dev/mcp?skills=triage" }],
+      [true, { command: "npx", args: ["mcp-remote", "https://mcp.sentry.dev/mcp", "--ignore-tool", "delete_*"] }],
+      [true, { command: "proxy", args: ["--read-only", "https://mcp.sentry.dev/mcp"] }],
+      [true, { command: "bridge", args: ["https://mcp.linear.app/mcp", "https://mcp.sentry.dev/mcp"] }],
     ] as const) {
-      expect([pattern, leftOf(pattern, "mcp__linear__").sort()]).toEqual([pattern, [...left].sort()]);
+      expect([declaration, limitOf(declaration) !== undefined]).toEqual([declaration, limited]);
     }
   });
 });
 
-test("a connection's server takes a name none of theirs has", () => {
-  expect(freeName("chauffeur-linear", ["linear", "chauffeur-sentry"])).toBe("chauffeur-linear");
-  expect(freeName("chauffeur-linear", ["chauffeur-linear-2", "chauffeur-linear"])).toBe("chauffeur-linear-3");
+describe("the name a connection's server goes by", () => {
+  /** That name, and what the log says of it. */
+  function named(theirs: Theirs[], taken: string[] = []) {
+    const lines: string[] = [];
+    const log = { info: (line: string) => void lines.push(line) } as unknown as Logger;
+    return [nameFor(LINEAR, theirs, taken, log), lines];
+  }
+
+  test("is that of the one server of theirs in whose place it is, or Chauffeur's when they have none on", () => {
+    expect(named([{ name: "my-issues" }], ["notes"])).toEqual(["my-issues", []]);
+    expect(named([])).toEqual(["chauffeur-linear", []]);
+    // Theirs has none that a server could take.
+    expect(named([{}])).toEqual(["chauffeur-linear", []]);
+  });
+
+  test("is none of their others', as agents write them: one that differs by a sign would be the same to some", () => {
+    expect(named([], ["chauffeur-linear", "chauffeur-linear-2"])).toEqual(["chauffeur-linear-3", []]);
+    expect(named([], ["chauffeur_linear"])).toEqual(["chauffeur-linear-2", []]);
+  });
+
+  test("is none when theirs could not be replaced to the letter: the session keeps it, and the log says why", () => {
+    for (const [why, theirs, taken] of [
+      ["they have several on", [{ name: "issues" }, { name: "tracker" }], []],
+      ["it is a program", [{ name: "issues", unlike: "it is a program" }], []],
+      ["it is an app", [{ unlike: "it is an app" }], []],
+      ["another server has its name", [{ name: "my_issues" }], ["my-issues"]],
+      ["another server has its name", [{ name: "chauffeur" }], []],
+    ] as Array<[string, Theirs[], string[]]>) {
+      expect(named(theirs, taken)).toEqual([undefined, [`linear: the session keeps the user's own server and goes without Chauffeur's: ${why}`]]);
+    }
+  });
 });
 
 test("what is always allowed of a connection is kept by its id, whatever its server's name in a chat", () => {

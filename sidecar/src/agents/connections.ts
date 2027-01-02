@@ -3,55 +3,69 @@
 // session's own. To the agent it is a server of the user's like any other: its mode, its rules and
 // its memory decide what runs, and nothing is allowed ahead. Chauffeur sees to two things:
 //
-// - The same service never comes twice. The user's own server of it, whatever its name, is left out
-//   of the session by its address, and what they had decided for that one (allowed, asked, refused)
-//   holds for the one in its place. Of several, those they use count: refused by one, a tool is
-//   refused; else asked by one, it is asked. Their files are only read.
+// - The same service never comes twice. The user's own server of it, known by its address, gives
+//   its place and its name: all they decided by that name (rules, lists, hooks, skills, what they
+//   always allow) holds for the one there now, read by the agent as before. Where that would lose
+//   any of it, or add to it, theirs stays and the session goes without Chauffeur's. Their files are
+//   only read.
 // - A session that only ever reads is asked nothing: the daemon lets no other call through.
 //
-// What each agent is told, and how its rules read, is in its own folder (`connections.ts`).
+// What each agent is told, and what of a server it could not carry over, is in its own folder
+// (`connections.ts`).
 
+import type { Logger } from "../log.ts";
 import type { SessionConnection } from "../protocol.ts";
+import { DESIGN_BROWSER } from "./design-browser.ts";
+import { CHAUFFEUR_TOOLS } from "./repo-tools.ts";
 
 /** Whether `address` is the connection's service: one origin is one service, whatever the path (`/mcp`, `/sse`, `/mcp/my-project`). */
 function serves(connection: SessionConnection, address: string): boolean {
   return URL.canParse(address) && connection.replaces.some((known) => new URL(known).origin === new URL(address).origin);
 }
 
-/**
- * The connection in the place of one of the user's servers, as their settings declare it: by its
- * address, or the one it hands a program that speaks to it (`npx mcp-remote https://…`).
- */
-export function inPlaceOf(connections: SessionConnection[], declaration: unknown): SessionConnection | undefined {
+/** Where a server's declaration says it is: its address, or its program's command line. */
+export function placeOf(declaration: unknown): string {
   const { url, command, args } = (declaration ?? {}) as Record<string, unknown>;
-  const words = [url, command, args].flat().flatMap((word) => (typeof word === "string" ? word.split(/\s+/) : []));
-  return connections.find((connection) => words.some((word) => serves(connection, word)));
+  return [url, command, args].flat().filter((word) => typeof word === "string").join(" ");
 }
 
-/** What the user decided for a server's tools, as patterns of their names: `create_issue`, `get_*`, `*` for all of them. */
-export type Decisions = Record<"allow" | "ask" | "deny", string[]>;
+/** Whether a server is the connection's service: by its address, or the one it hands a program that speaks to it (`npx mcp-remote https://…`). */
+export function reaches(connection: SessionConnection, declaration: unknown): boolean {
+  return placeOf(declaration).split(/\s+/).some((word) => serves(connection, word));
+}
+
+/** The whole of a service, by its address alone or a program told nothing else. */
+const WHOLE = /^((?!https?:|--)\S+\s+)*https?:\/\/[^/?\s]+(\/(mcp|sse)?\/?)?$/;
+
+/** What a declaration limits that the connection would not: to a part of the service (`/mcp/my-project`), or by its program's options (`--ignore-tool delete_issue`). */
+export const limitOf = (declaration: unknown): string | undefined => (WHOLE.test(placeOf(declaration)) ? undefined : "it is set for a part of the service, or with options of its own");
+
+/** A server the user has on for a connection's service. */
+export interface Theirs {
+  /** What the one in its place goes by; none where its name is not a server's to take. */
+  name?: string;
+  /** Why the one in its place would not be the same to them. */
+  unlike?: string;
+}
+
+/** A name as agents write it in a tool's: two of theirs that differ by less are one (`chauffeur_linear`, `chauffeur-linear`). */
+const written = (name: string): string => name.replace(/\W/g, "_");
 
 /**
- * Those of the user's servers of one service they use: one that is off (`on`), or brought by a plugin
- * that is, decides nothing. One refused whole is as good as off while they use another.
+ * The name a connection's server goes by in the session: that of the one the user has on, else
+ * Chauffeur's, or one close to it when another server (`taken`) has that. None when theirs stays, which the log explains.
  */
-export function inUse<Server extends Pick<Decisions, "deny"> & { on: boolean }>(servers: Server[]): Server[] {
-  const on = servers.filter((server) => server.on);
-  const open = on.filter(({ deny }) => !deny.includes("*"));
-  return open.length > 0 ? open : on;
-}
-
-/** What they decided for several servers, as decisions for the one in their place. */
-export function together(servers: Decisions[]): Decisions {
-  const all = (kind: keyof Decisions) => [...new Set(servers.flatMap((server) => server[kind]))];
-  return { allow: all("allow"), ask: all("ask"), deny: all("deny") };
-}
-
-/** The name a connection's server goes by when none of the user's gives it its own: another of theirs may have it. */
-export function freeName(name: string, taken: string[]): string {
-  let free = name;
-  for (let n = 2; taken.includes(free); n++) free = `${name}-${n}`;
-  return free;
+export function nameFor(connection: SessionConnection, theirs: Theirs[], taken: string[], log: Logger): string | undefined {
+  const clashes = (name: string) => [CHAUFFEUR_TOOLS, DESIGN_BROWSER, ...taken].some((other) => written(other) === written(name));
+  const [one, another] = theirs;
+  const why = another ? "they have several on" : (one?.unlike ?? (one?.name && clashes(one.name) ? "another server has its name" : undefined));
+  if (why) {
+    log.info(`${connection.id}: the session keeps the user's own server and goes without Chauffeur's: ${why}`);
+    return undefined;
+  }
+  let name = one?.name ?? connection.name;
+  for (let n = 2; clashes(name); n++) name = `${connection.name}-${n}`;
+  return name;
 }
 
 /**
@@ -65,20 +79,6 @@ export const keptRule = ({ id }: SessionConnection, what: string): string => `co
 export function keptOf(connection: SessionConnection, rules: string[] = []): string[] {
   const start = keptRule(connection, "");
   return rules.filter((rule) => rule.startsWith(start)).map((rule) => rule.slice(start.length));
-}
-
-/** What is left of a pattern once it has read `text`, in every way it can: none when it cannot. */
-export function leftOf(pattern: string, text: string): string[] {
-  let ways = new Set([0]);
-  for (const letter of text) {
-    const next = new Set<number>();
-    for (let at of ways) {
-      for (; pattern[at] === "*"; at++) next.add(at);
-      if (pattern[at] === letter) next.add(at + 1);
-    }
-    ways = next;
-  }
-  return [...ways].map((at) => pattern.slice(at)).filter(Boolean);
 }
 
 /** `said` without the tokens of the session's connections, wherever an agent or an error quotes one. */

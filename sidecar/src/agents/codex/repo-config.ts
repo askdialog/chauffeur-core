@@ -187,7 +187,7 @@ function fillMissing(target: Table, source: Table): void {
 }
 
 /** Codex's merge of a layer over a lower one: tables key by key, anything else replaced. */
-export function overlay(target: Table, source: Table): void {
+function overlay(target: Table, source: Table): void {
   for (const [key, value] of Object.entries(source)) {
     const existing = target[key];
     if (isTable(existing) && isTable(value)) overlay(existing, value);
