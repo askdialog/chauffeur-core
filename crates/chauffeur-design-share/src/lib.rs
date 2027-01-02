@@ -237,6 +237,8 @@ pub struct Service {
     sessions: Sessions,
     renders: render::Renders,
     mobile: mobile::Codes,
+    /// The page's files already asked for (`asset`).
+    assets: Mutex<HashMap<PathBuf, Bytes>>,
     config: Config,
     next_id: AtomicU64,
     live: Mutex<HashMap<String, Live>>,
@@ -334,6 +336,7 @@ impl Service {
                 .for_domain(config.cookie_domain.as_deref()),
             renders: render::Renders::default(),
             mobile: mobile::Codes::default(),
+            assets: Mutex::default(),
             config,
             next_id: AtomicU64::new(1),
             live: Mutex::new(HashMap::new()),
@@ -1901,7 +1904,8 @@ async fn put_preview(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The page's own files, from its build; hashed names, cached for long.
+/// The page's own files, from its build; hashed names, cached for long. Everyone is sent the same
+/// copy, read once: the page loads at once however many ask for it, and they weigh nothing more.
 async fn asset(State(service): State<Arc<Service>>, UrlPath(path): UrlPath<String>) -> Response {
     let not_found = || (StatusCode::NOT_FOUND, "not found").into_response();
     let Some(dir) = &service.config.web_dir else {
@@ -1914,19 +1918,25 @@ async fn asset(State(service): State<Arc<Service>>, UrlPath(path): UrlPath<Strin
     let Some(media_type) = files::content_type(&file) else {
         return not_found();
     };
-    let opened = std::fs::File::open(&file).and_then(|f| Ok((f.metadata()?, f)));
-    match opened {
-        Ok((meta, file)) if meta.is_file() => (
-            [
-                (header::CONTENT_LENGTH, meta.len().to_string().as_str()),
-                (header::CONTENT_TYPE, media_type),
-                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-            ],
-            stream_file(file, Vec::new()),
-        )
-            .into_response(),
-        _ => not_found(),
-    }
+    let held = service.assets.lock().unwrap().get(&file).cloned();
+    let bytes = match held {
+        Some(bytes) => bytes,
+        None => {
+            let Ok(bytes) = tokio::fs::read(&file).await.map(Bytes::from) else {
+                return not_found();
+            };
+            service.assets.lock().unwrap().insert(file, bytes.clone());
+            bytes
+        }
+    };
+    (
+        [
+            (header::CONTENT_TYPE, media_type),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 /// Where the data lives: the SQLite file and the shares' files.
@@ -2030,7 +2040,7 @@ mod tests {
         assert_eq!(valid_title(Some("  CTA  ")), "CTA");
     }
 
-    fn service(auth: Auth) -> (tempfile::TempDir, Arc<Service>) {
+    pub(crate) fn service(auth: Auth) -> (tempfile::TempDir, Arc<Service>) {
         let dir = tempfile::tempdir().unwrap();
         let (db, files) = data_paths(dir.path());
         let config = Config {
@@ -2050,33 +2060,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn assets_stream_in_small_chunks_with_their_length_and_cache_policy() {
-        use futures_util::StreamExt;
+    async fn a_page_s_file_is_read_once_and_sent_whole_with_its_cache_policy() {
         let (dir, mut service) = service(Auth::InsecureDev);
         Arc::get_mut(&mut service).unwrap().config.web_dir = Some(dir.path().into());
-        let assets = dir.path().join("assets");
-        std::fs::create_dir(&assets).unwrap();
-        let data = vec![42; 32_769];
-        std::fs::write(assets.join("page.js"), &data).unwrap();
-        let response = asset(State(service), UrlPath("page.js".into())).await;
-        assert_eq!(response.status(), 200);
-        assert_eq!(response.headers()[header::CONTENT_LENGTH], "32769");
-        assert_eq!(
-            response.headers()[header::CONTENT_TYPE],
-            "text/javascript; charset=utf-8"
-        );
-        assert_eq!(
-            response.headers()[header::CACHE_CONTROL],
-            "public, max-age=31536000, immutable"
-        );
-        let mut chunks = response.into_body().into_data_stream();
-        let mut received = Vec::new();
-        while let Some(chunk) = chunks.next().await {
-            let chunk = chunk.unwrap();
-            assert!(chunk.len() <= 8192);
-            received.extend_from_slice(&chunk);
+        let file = dir.path().join("assets/page.js");
+        std::fs::create_dir(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, vec![42; 32_769]).unwrap();
+        for _ in 0..2 {
+            let response = asset(State(service.clone()), UrlPath("page.js".into())).await;
+            assert_eq!(response.status(), 200);
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "text/javascript; charset=utf-8"
+            );
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "public, max-age=31536000, immutable"
+            );
+            let sent = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+            assert_eq!(sent.unwrap(), vec![42; 32_769]);
+            // The next reader needs nothing of the disk.
+            let _ = std::fs::remove_file(&file);
         }
-        assert_eq!(received, data);
+        for missing in ["other.js", "../assets/page.js", "page"] {
+            let response = asset(State(service.clone()), UrlPath(missing.into())).await;
+            assert_eq!(response.status(), 404, "{missing}");
+        }
     }
 
     #[test]
@@ -2248,58 +2257,137 @@ mod tests {
         );
     }
 
+    /// Serves as `main` does, memory watched; the address it listens on.
+    async fn served(s: &Arc<Service>) -> std::net::SocketAddr {
+        use axum::serve::Listener;
+        let listener = meter::MeteredListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
+        s.pressure.sample(0, 100 * MB);
+        let app = s
+            .router()
+            .into_make_service_with_connect_info::<meter::MeterHandle>();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        address
+    }
+
     #[tokio::test]
-    async fn mention_listeners_release_capacity_and_team_listeners_stay_online() {
-        use crate::meter::{MeterHandle, MeteredListener};
+    async fn idle_daemons_hold_no_room_and_under_pressure_the_team_s_come_in_and_stay() {
         use futures_util::{SinkExt, StreamExt};
-        use tokio_tungstenite::tungstenite::Message;
-        let (_dir, s) = service(Auth::InsecureDev);
-        s.pressure.watching_for_test();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/v1/mentions/daemon", listener.local_addr().unwrap());
-        let app = s.router();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                MeteredListener(listener),
-                app.into_make_service_with_connect_info::<MeterHandle>(),
-            )
-            .await
-            .unwrap();
-        });
-        let listen = |email: &'static str| {
-            let url = url.clone();
-            async move {
-                let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-                let hello = chauffeur_protocol::design_share::FromMentionsDaemon::Hello {
-                    id_token: format!("dev:{email}"),
-                    version: SHARE_PROTOCOL_VERSION,
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                assert!(ws.next().await.unwrap().unwrap().is_text());
-                ws
-            }
+        use tokio_tungstenite::{
+            connect_async,
+            tungstenite::{Message, client::IntoClientRequest},
         };
-        let mut team = listen("user@example.com").await;
-        let mut outside = listen("user@gmail.com").await;
+        let (_dir, s) = service(Auth::InsecureDev);
+        for (owner, design, workspace) in [
+            ("user@example.com", "ab", "cd"),
+            ("user@gmail.com", "ef", "gh"),
+        ] {
+            let owner = s.identity_from_token(&format!("dev:{owner}")).await;
+            let owner = owner.unwrap().author();
+            s.store
+                .create_share(design, &owner, "Design", &[], None, 1)
+                .unwrap();
+            s.store
+                .create_workspace_share(workspace, &owner, "Workspace", &[], None, 1)
+                .unwrap();
+        }
+        let base = format!("ws://{}/v1", served(&s).await);
+        // Before 1.0.3, a daemon says who it is in its first message alone.
+        let listen = async |path: &str, email: &str| {
+            let (mut ws, _) = connect_async(format!("{base}/{path}/daemon"))
+                .await
+                .unwrap();
+            let token = format!("dev:{email}");
+            let hello = serde_json::json!({"type": "hello", "id_token": token, "version": 1});
+            ws.send(Message::Text(hello.to_string().into()))
+                .await
+                .unwrap();
+            assert!(ws.next().await.unwrap().unwrap().is_text(), "{path}");
+            ws
+        };
+        let (mut team, mut outside) = (Vec::new(), Vec::new());
+        for path in ["mentions", "shares/ab", "workspace-shares/cd"] {
+            team.push(listen(path, "user@example.com").await);
+        }
+        for path in ["mentions", "shares/ef", "workspace-shares/gh"] {
+            outside.push(listen(path, "user@gmail.com").await);
+        }
         assert_eq!(s.outside_mb.available_permits(), OUTSIDE_MB);
         assert_eq!(s.unknown_mb.available_permits(), UNKNOWN_MB);
         assert_eq!(
             Service::pool(&s.accounts, "user@gmail.com", 64).available_permits(),
             64
         );
-        s.pressure.sample(82, 100);
-        let end = tokio::time::timeout(Duration::from_secs(2), outside.next())
-            .await
+
+        for _ in &outside {
+            s.pressure.sample(82 * MB, 100 * MB);
+        }
+        let soon = Duration::from_secs(2);
+        for ws in &mut outside {
+            while let Some(Ok(_)) = tokio::time::timeout(soon, ws.next()).await.unwrap() {}
+        }
+        team.push(listen("mentions", "colleague@example.com").await);
+        for ws in &mut team {
+            ws.send(Message::Ping(Vec::new().into())).await.unwrap();
+            loop {
+                let next = tokio::time::timeout(soon, ws.next()).await.unwrap();
+                if next.unwrap().unwrap().is_pong() {
+                    break;
+                }
+            }
+        }
+        let mut stranger = format!("{base}/mentions/daemon")
+            .into_client_request()
             .unwrap();
-        assert!(!matches!(end, Some(Ok(Message::Text(_)))));
-        team.send(Message::Ping(Vec::new().into())).await.unwrap();
-        let pong = tokio::time::timeout(Duration::from_secs(2), team.next())
-            .await
-            .unwrap();
-        assert!(matches!(pong, Some(Ok(Message::Pong(_)))));
-        server.abort();
+        let bearer = "Bearer dev:user@gmail.com".parse().unwrap();
+        stranger.headers_mut().insert("authorization", bearer);
+        assert!(
+            connect_async(stranger)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("503")
+        );
+    }
+
+    #[tokio::test]
+    async fn uploads_from_outside_the_team_share_their_room_and_the_oldest_gives_way() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (_dir, s) = service(Auth::InsecureDev);
+        for (share, owner) in [("ab", "user@example.com"), ("ef", "user@gmail.com")] {
+            let owner = s.identity_from_token(&format!("dev:{owner}")).await;
+            s.store
+                .create_share(share, &owner.unwrap().author(), "Design", &[], None, 1)
+                .unwrap();
+        }
+        let address = served(&s).await;
+        // An eighth of this is room for one request.
+        s.pressure.sample(0, 8 * 64 * 1024);
+        let soon = Duration::from_secs(2);
+        // An upload whose bytes the service waits for.
+        let begin = async |share: &str, owner: &str| {
+            let mut upload = tokio::net::TcpStream::connect(address).await.unwrap();
+            let head = format!(
+                "PUT /v1/shares/{share}/files/a.html HTTP/1.1\r\nhost: x\r\nauthorization: Bearer dev:{owner}\r\ncontent-length: 10000\r\nexpect: 100-continue\r\n\r\n"
+            );
+            upload.write_all(head.as_bytes()).await.unwrap();
+            let mut go_on = *b"HTTP/1.1 100 Continue\r\n\r\n";
+            let read = tokio::time::timeout(soon, upload.read_exact(&mut go_on)).await;
+            read.unwrap().unwrap();
+            upload
+        };
+        let mut team = begin("ab", "user@example.com").await;
+        let mut oldest = begin("ef", "user@gmail.com").await;
+        let mut newest = begin("ef", "user@gmail.com").await;
+        let end = tokio::time::timeout(soon, oldest.read_u8()).await.unwrap();
+        assert!(end.is_err());
+        for upload in [&mut team, &mut newest] {
+            upload.write_all(&[b'x'; 10_000]).await.unwrap();
+            let mut answer = [0; 12];
+            let read = tokio::time::timeout(soon, upload.read_exact(&mut answer)).await;
+            read.unwrap().unwrap();
+            assert_eq!(&answer, b"HTTP/1.1 204");
+        }
     }
 
     #[tokio::test]
@@ -2331,105 +2419,138 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn guests_of_team_shares_read_while_public_requests_wait() {
-        use crate::meter::{MeterHandle, MeteredListener};
+    async fn under_pressure_the_team_its_guests_and_who_is_on_their_way_in_are_served() {
         let (_dir, s) = service(Auth::InsecureDev);
-        let owner = s
+        let member = s
             .identity_from_token("dev:owner@example.com")
             .await
             .unwrap();
         let guest = Identity::new("guest@example.org", None);
+        let stranger = Identity::new("author@gmail.com", None);
+        for (id, owner, named) in [
+            ("ab", &member, std::slice::from_ref(&guest.email)),
+            ("ef", &stranger, &[]),
+        ] {
+            s.store
+                .create_share(id, &owner.author(), "Design", named, None, 1)
+                .unwrap();
+            s.files.write(id, "home.html", b"<p>Home</p>").unwrap();
+        }
         s.store
-            .create_share(
-                "ab",
-                &owner.author(),
-                "Design",
-                std::slice::from_ref(&guest.email),
-                None,
-                1,
-            )
+            .create_workspace_share("cd", &member.author(), "Workspace", &[], None, 1)
             .unwrap();
-        s.store
-            .create_workspace_share("cd", &owner.author(), "Workspace", &[], None, 1)
-            .unwrap();
-        let _reads = s.reading_mb.clone().acquire_many_owned(64).await.unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        s.pressure.watching_for_test();
-        let app = s.router();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                MeteredListener(listener),
-                app.into_make_service_with_connect_info::<MeterHandle>(),
-            )
-            .await
-            .unwrap();
-        });
+        let base = format!("http://{}", served(&s).await);
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(2))
             .build()
             .unwrap();
-        let outside = format!("{url}/v1/shares/ab/snapshot");
-        s.pressure.sample(67, 100);
-        for path in ["/v1/config","/s/ab","/assets/test.js","/v1/me"]{
-            assert_ne!(http.get(format!("{url}{path}")).send().await.unwrap().status(),503);
-        }
-        assert_eq!(http.post(format!("{url}/v1/session")).json(&serde_json::json!({"id_token":"dev:member@example.com"})).send().await.unwrap().status(),200);
-        assert_eq!(http.get(&outside).bearer_auth("dev:guest@example.org").send().await.unwrap().status(),200);
-        let response = http.get(&outside).send().await.unwrap();
-        assert_eq!(response.status(), 503);
-        assert_eq!(
-            response.json::<serde_json::Value>().await.unwrap()["error"],
-            "Try again in a moment"
-        );
-        assert_eq!(
-            http.get(&outside)
-                .bearer_auth("dev:reader@example.org")
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            503
-        );
-        assert_eq!(
-            http.get(format!("{url}/v1/shares"))
-                .bearer_auth("dev:owner@example.com")
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            200
-        );
-        let cookie = s.sessions.issue(&guest, None);
-        assert_eq!(
-            http.get(&outside)
-                .header("cookie", &cookie)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            200
-        );
-        for path in [
-            "shares/ab/snapshot",
-            "shares/ab/canvas",
-            "workspace-shares/cd/about",
+        let get = async |path: &str, header: &str, value: &str| {
+            let request = http.get(format!("{base}{path}")).header(header, value);
+            let response = request.send().await.unwrap();
+            (response.status().as_u16(), response.text().await.unwrap())
+        };
+        let session = s.sessions.issue(&guest, None);
+        // A screen loads without the page's cookie: the lease in its address says whose it is.
+        let screen = |share: &str, reader: &Identity| {
+            let lease = s.renders.issue(share, reader);
+            format!("/v1/shares/{share}/render/{lease}/home.html")
+        };
+        let (theirs, strangers) = (screen("ab", &guest), screen("ef", &stranger));
+
+        // Strangers also fill what their own shares have to be read.
+        let _reads = s.reading_mb.clone().acquire_many_owned(64).await.unwrap();
+        s.pressure.sample(67 * MB, 100 * MB);
+        for (path, header, value) in [
+            (
+                "/v1/shares",
+                "authorization",
+                "Bearer dev:owner@example.com",
+            ),
+            (
+                "/v1/shares/ab/snapshot",
+                "authorization",
+                "Bearer dev:guest@example.org",
+            ),
+            ("/v1/shares/ab/snapshot", "cookie", &session),
+            ("/v1/shares/ab/canvas", "cookie", &session),
+            (&theirs, "origin", "null"),
         ] {
-            let now = std::time::Instant::now();
-            let response = http
-                .get(format!("{url}/v1/{path}"))
-                .header("cookie", &cookie)
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status(), 200, "{path}");
-            response.bytes().await.unwrap();
-            eprintln!("{path} took {:?}", now.elapsed());
-            assert!(now.elapsed() < Duration::from_secs(2));
+            assert_eq!(get(path, header, value).await.0, 200, "{path} {value}");
         }
-        s.pressure.sample(64, 100);
-        assert_eq!(http.get(&outside).send().await.unwrap().status(), 401);
-        server.abort();
+        // The team's share in the address gives no right by itself.
+        for (path, header, value) in [
+            ("/v1/shares/ab/snapshot", "origin", "null"),
+            (
+                "/v1/shares/ab/snapshot",
+                "authorization",
+                "Bearer dev:reader@example.org",
+            ),
+            (
+                "/v1/shares/ef/snapshot",
+                "authorization",
+                "Bearer dev:author@gmail.com",
+            ),
+            (&strangers, "origin", "null"),
+        ] {
+            let refused = get(path, header, value).await;
+            assert_eq!(
+                refused,
+                (503, r#"{"error":"Try again in a moment"}"#.into()),
+                "{path} {value}"
+            );
+        }
+        for path in [
+            "/s/ab",
+            "/s/ab/preview.png",
+            "/w/cd",
+            "/assets/page.js",
+            "/v1/config",
+            "/v1/me",
+            "/v1/shares/ab/about",
+            "/v1/workspace-shares/cd/about",
+            "/v1/stop-emails?to=a@b.co&sig=c",
+        ] {
+            assert_ne!(get(path, "origin", "null").await.0, 503, "{path}");
+        }
+        let link = sign_in::token_hash("sent");
+        s.store
+            .add_sign_in_link(&link, &guest.email, now_ms())
+            .unwrap();
+        let invited = r#"{"email":"guest@example.org"}"#;
+        let (code, stop) = ("code=a&verifier=b&state=c", "List-Unsubscribe=One-Click");
+        for (path, kind, body, status) in [
+            (
+                "session",
+                "json",
+                r#"{"id_token":"dev:new@example.com"}"#,
+                200,
+            ),
+            ("session/link", "json", r#"{"token":"sent"}"#, 200),
+            ("shares/ab/sign-in-link", "json", invited, 202),
+            ("workspace-shares/cd/sign-in-link", "json", invited, 202),
+            // A wrong code and a wrong signature, each told by its own route.
+            (
+                "shares/ab/mobile-session",
+                "x-www-form-urlencoded",
+                code,
+                403,
+            ),
+            (
+                "stop-emails?to=a@b.co&sig=c",
+                "x-www-form-urlencoded",
+                stop,
+                400,
+            ),
+        ] {
+            let request = http
+                .post(format!("{base}/v1/{path}"))
+                .header("content-type", format!("application/{kind}"))
+                .body(body);
+            assert_eq!(request.send().await.unwrap().status(), status, "{path}");
+        }
+
+        s.pressure.sample(64 * MB, 100 * MB);
+        assert_eq!(get("/v1/shares/ab/snapshot", "origin", "null").await.0, 401);
     }
 
     #[test]

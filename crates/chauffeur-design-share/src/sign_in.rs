@@ -32,7 +32,7 @@ const HOUR_MS: u64 = 3600 * 1000;
 /// The answer to every request of a sign-in link.
 pub const ON_ITS_WAY: &str = "If this address was invited, a link is on its way.";
 
-fn token_hash(token: &str) -> String {
+pub(crate) fn token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 

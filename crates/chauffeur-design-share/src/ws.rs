@@ -383,14 +383,9 @@ pub async fn daemon_socket(
     drop(first);
     drop(room);
     // Without a meter (a listener of its own), the place is held for the whole connection.
-    let member = identity.hd.is_some() && identity.hd == service.config.member_domain;
     let _reservation = match &meter {
         Some(meter) => {
-            if member {
-                meter.free();
-            } else {
-                meter.bound(&service, &identity, crate::megabytes(MAX_MESSAGE));
-            }
+            meter.known(&service, &identity, crate::megabytes(MAX_MESSAGE));
             None
         }
         None => match service

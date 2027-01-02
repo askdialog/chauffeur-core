@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
+use axum::serve::Listener;
 use chauffeur_design_share::mail::Mailer;
+use chauffeur_design_share::meter::{MeterHandle, MeteredListener};
 use chauffeur_design_share::ses::Ses;
 use chauffeur_design_share::{Auth, Config, Service, data_paths, google, store::Store};
 use clap::Parser;
@@ -183,16 +185,15 @@ async fn main() -> anyhow::Result<()> {
         },
         args.policies,
     );
-    let listener = tokio::net::TcpListener::bind(args.listen)
-        .await
+    let listener = MeteredListener::bind(args.listen)
         .with_context(|| format!("listening on {}", args.listen))?;
     tracing::info!(address = %listener.local_addr()?, data = %args.data.display(), "design share service listening");
     service.watch_digests();
     axum::serve(
-        chauffeur_design_share::meter::MeteredListener(listener),
+        listener,
         service
             .router()
-            .into_make_service_with_connect_info::<chauffeur_design_share::meter::MeterHandle>(),
+            .into_make_service_with_connect_info::<MeterHandle>(),
     )
     .await?;
     Ok(())

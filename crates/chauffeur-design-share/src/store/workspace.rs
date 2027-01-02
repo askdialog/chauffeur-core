@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS workspace_guests (
     position INTEGER NOT NULL,
     PRIMARY KEY (share_id, email)
 );
+CREATE INDEX IF NOT EXISTS workspace_guests_by_email ON workspace_guests (email);
 CREATE TABLE IF NOT EXISTS workspace_chats (
     share_id TEXT PRIMARY KEY REFERENCES workspace_shares(id),
     json TEXT NOT NULL

@@ -77,6 +77,16 @@ pub fn in_team(team_domain: Option<&str>, who: &Identity) -> bool {
     team_domain.is_some_and(|team| who.hd.as_deref() == Some(team))
 }
 
+/// Asked at each request of someone outside the team: it reads their invitations, never every share.
+const INVITED_BY_MEMBER: &str = "
+SELECT 1 FROM reviewers r JOIN shares s ON s.id = r.share_id
+    JOIN verified_domains d ON d.email = s.owner_email
+    WHERE r.email = ?1 AND s.stopped_at IS NULL AND d.domain = ?2
+UNION ALL
+SELECT 1 FROM workspace_guests g JOIN workspace_shares s ON s.id = g.share_id
+    JOIN verified_domains d ON d.email = s.owner_email
+    WHERE g.email = ?1 AND s.stopped_at IS NULL AND d.domain = ?2";
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS shares (
     id TEXT PRIMARY KEY,
@@ -94,6 +104,7 @@ CREATE TABLE IF NOT EXISTS reviewers (
     position INTEGER NOT NULL,
     PRIMARY KEY (share_id, email)
 );
+CREATE INDEX IF NOT EXISTS reviewers_by_email ON reviewers (email);
 CREATE TABLE IF NOT EXISTS comments (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     share_id TEXT NOT NULL REFERENCES shares(id),
@@ -110,20 +121,13 @@ impl Store {
         Self::with(conn)
     }
 
-    pub(crate) fn invited_by_member(
-        &self,
-        reader: &crate::Identity,
-        domain: &str,
-    ) -> rusqlite::Result<bool> {
-        self.conn.lock().unwrap().prepare_cached(
-            "SELECT 1 FROM shares s JOIN verified_domains d ON d.email=s.owner_email
-              WHERE s.stopped_at IS NULL AND d.domain=?1 AND
-              (s.team_domain=?2 OR EXISTS (SELECT 1 FROM reviewers r WHERE r.share_id=s.id AND r.email=?3))
-             UNION ALL
-             SELECT 1 FROM workspace_shares s JOIN verified_domains d ON d.email=s.owner_email
-              WHERE s.stopped_at IS NULL AND d.domain=?1 AND
-              (s.team_domain=?2 OR EXISTS (SELECT 1 FROM workspace_guests g WHERE g.share_id=s.id AND g.email=?3))"
-        )?.exists(params![domain,reader.hd,reader.email])
+    /// Whether someone is named on a live share of an account of `domain`.
+    pub(crate) fn invited_by_member(&self, email: &str, domain: &str) -> rusqlite::Result<bool> {
+        self.conn
+            .lock()
+            .unwrap()
+            .prepare_cached(INVITED_BY_MEMBER)?
+            .exists(params![email, domain])
     }
 
     pub fn open_in_memory() -> anyhow::Result<Store> {
@@ -932,6 +936,48 @@ mod tests {
         let team = store.share("team").unwrap().unwrap();
         assert!(team.team_domain.is_none() && !team.can_view(&bob));
         assert_eq!(store.shares_for(&bob).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_guest_of_the_team_is_found_by_their_invitations_without_reading_every_share() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .verified_domain("carol@example.com", Some("example.com"))
+            .unwrap();
+        let dan = CommentAuthor {
+            name: "Dan".into(),
+            email: "dan@gmail.com".into(),
+        };
+        for (id, owner, named) in [
+            ("s1", &carol(), "alice@client.org"),
+            ("s2", &dan, "eve@client.org"),
+        ] {
+            store
+                .create_share(id, owner, "a", &[named.into()], None, 1)
+                .unwrap();
+        }
+        let bob = chauffeur_protocol::workspace_share::Guest {
+            email: "bob@client.org".into(),
+            role: chauffeur_protocol::workspace_share::GuestRole::Viewer,
+        };
+        store
+            .create_workspace_share("w1", &carol(), "b", &[bob], None, 1)
+            .unwrap();
+        let guest = |email: &str| store.invited_by_member(email, "example.com").unwrap();
+        assert!(guest("alice@client.org") && guest("bob@client.org"));
+        assert!(!guest("eve@client.org") && !guest("dan@gmail.com"));
+        store.stop_share("s1", 2).unwrap();
+        assert!(!guest("alice@client.org"));
+
+        let conn = store.conn.lock().unwrap();
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {INVITED_BY_MEMBER}"))
+            .unwrap()
+            .query_map(params!["", ""], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(!plan.iter().any(|step| step.contains("SCAN")), "{plan:?}");
     }
 
     #[test]
