@@ -19,7 +19,7 @@ mod quota;
 pub(crate) const PENDING_LIMIT: &str =
     "This workspace has too many pending suggestions. Try again after the owner reviews some.";
 pub use moderation::Command;
-pub(crate) use quota::{Allowance, FULL, NotesFull, OUTSIDE_NOTES, StorageFull};
+pub(crate) use quota::{Allowance, FULL, NotesRefused, OUTSIDE_NOTES, StorageFull};
 pub(crate) mod questions;
 mod workspace;
 
@@ -137,6 +137,13 @@ impl Store {
     }
 
     fn with(conn: Connection) -> anyhow::Result<Store> {
+        let has = |table: &str, column: &str| -> rusqlite::Result<bool> {
+            conn.prepare(&format!(
+                "SELECT 1 FROM pragma_table_info('{table}') WHERE name = '{column}'"
+            ))?
+            .exists([])
+        };
+        let knew_domains = has("verified_domains", "email")?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(workspace::SCHEMA)?;
         conn.execute_batch(mail::SCHEMA)?;
@@ -144,12 +151,6 @@ impl Store {
         conn.execute_batch(mentions::SCHEMA)?;
         conn.execute_batch(digest::SCHEMA)?;
         conn.execute_batch(questions::SCHEMA)?;
-        let has = |table: &str, column: &str| -> rusqlite::Result<bool> {
-            conn.prepare(&format!(
-                "SELECT 1 FROM pragma_table_info('{table}') WHERE name = '{column}'"
-            ))?
-            .exists([])
-        };
         if !has("shares", "team")? {
             // A base from before shares were opened to the team.
             conn.execute_batch("ALTER TABLE shares ADD COLUMN team INTEGER NOT NULL DEFAULT 0")?;
@@ -159,6 +160,10 @@ impl Store {
                 // A base from before a share's team was its owner's domain: `team` is kept in
                 // step with it, for `adopt_team_shares`.
                 conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN team_domain TEXT"))?;
+            }
+            if !knew_domains {
+                // A base from before they were kept: only an account of a domain opens a share to it.
+                conn.execute_batch(&format!("INSERT OR IGNORE INTO verified_domains SELECT owner_email, team_domain FROM {table} WHERE team_domain IS NOT NULL"))?;
             }
         }
         if !has("shares", "document")? {
@@ -1018,5 +1023,41 @@ mod tests {
         // Closed since, a share is not adopted again at the next start.
         store.update_share("s2", None, None, Some(None)).unwrap();
         assert_eq!(store.adopt_team_shares("example.com").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_base_from_before_members_were_known_has_those_who_opened_a_share_to_their_team() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Store::open(&dir.path().join("shares.sqlite")).unwrap();
+        let store = open();
+        let owner = |name: &str| CommentAuthor {
+            name: name.into(),
+            email: format!("{name}@example.com"),
+        };
+        let team = Some("example.com");
+        store
+            .create_share("s1", &owner("ann"), "a", &[], team, 1)
+            .unwrap();
+        store
+            .create_share("s2", &owner("ben"), "b", &[], None, 1)
+            .unwrap();
+        store
+            .create_workspace_share("w1", &owner("cleo"), "c", &[], team, 1)
+            .unwrap();
+        let members = |store: &Store| {
+            ["ann", "ben", "cleo"].map(|name| {
+                let email = owner(name).email;
+                store.member(&email, "example.com").unwrap()
+            })
+        };
+        let sql = "DROP TABLE verified_domains";
+        store.conn.lock().unwrap().execute_batch(sql).unwrap();
+        drop(store);
+        let store = open();
+        assert_eq!(members(&store), [true, false, true]);
+        // From then on, only what an account signs in with counts.
+        store.verified_domain("ann@example.com", None).unwrap();
+        drop(store);
+        assert_eq!(members(&open()), [false, false, true]);
     }
 }

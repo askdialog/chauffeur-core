@@ -22,15 +22,15 @@ impl std::error::Error for StorageFull {}
 /// What the notes of a share weigh together, at most, when its owner is outside the team.
 pub(crate) const OUTSIDE_NOTES: u64 = 16 * crate::MB;
 
-/// The notes of such a share would weigh this much.
+/// Why a share keeps its notes as they are, for its owner.
 #[derive(Debug)]
-pub(crate) struct NotesFull(u64);
-impl std::fmt::Display for NotesFull {
+pub(crate) struct NotesRefused(pub String);
+impl std::fmt::Display for NotesRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&notes_refusal(self.0, OUTSIDE_NOTES))
+        f.write_str(&self.0)
     }
 }
-impl std::error::Error for NotesFull {}
+impl std::error::Error for NotesRefused {}
 
 pub(crate) struct Allowance {
     pub bytes: u64,
@@ -96,8 +96,8 @@ impl Store {
         Ok(())
     }
 
-    /// Refuses the notes that would take an outside owner's share over its limit, before any is
-    /// written. One already over it may still shrink.
+    /// Refuses the notes that would take an outside owner's share over its limits, before any is
+    /// written. One already over them may still shrink.
     pub(super) fn check_notes(
         &self,
         conn: &Connection,
@@ -115,10 +115,13 @@ impl Store {
             return Ok(());
         }
         let weight = format!("octet_length(path)+octet_length(text)+{NOTE_ROW}");
-        let before: i64 = conn.query_row(
-            &format!("SELECT COALESCE(SUM({weight}),0) FROM workspace_notes WHERE share_id=?1"),
+        let (before, named): (i64, i64) = conn.query_row(
+            &format!(
+                "SELECT COALESCE(SUM({weight}),0), COALESCE(SUM(octet_length(path)),0)
+                 FROM workspace_notes WHERE share_id=?1"
+            ),
             [id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         // By path: a note named twice is kept once.
         let mut now: HashMap<&str, i64> = changed
@@ -132,16 +135,17 @@ impl Store {
         let mut held = conn.prepare(&format!(
             "SELECT {weight} FROM workspace_notes WHERE share_id=?1 AND path=?2"
         ))?;
-        let mut after = before;
+        let (mut after, mut names) = (before, named);
         for (path, weight) in now {
             let held: Option<i64> = held.query_row([id, path], |row| row.get(0)).optional()?;
             after += weight - held.unwrap_or(0);
+            names += path.len() as i64 * (i64::from(weight > 0) - i64::from(held.is_some()));
         }
-        anyhow::ensure!(
-            after <= before || after as u64 <= OUTSIDE_NOTES,
-            NotesFull(after as u64)
-        );
-        Ok(())
+        let grown = |before: i64, after: i64| if after > before { after as u64 } else { 0 };
+        match notes_refusal(grown(before, after), grown(named, names), OUTSIDE_NOTES) {
+            Some(reason) => Err(NotesRefused(reason).into()),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn outside_full(&self, owner: &str) -> anyhow::Result<bool> {

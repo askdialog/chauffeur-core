@@ -124,18 +124,28 @@ pub fn note_weight(path: &str, text: u64) -> u64 {
     path.len() as u64 + text + NOTE_ROW
 }
 
-/// Why guests get no new notes, for the share's owner: all of them weigh `size` bytes, more than
-/// the `most` a share holds.
-pub fn notes_refusal(size: u64, most: u64) -> String {
-    const MB: u64 = 1024 * 1024;
+const MB: u64 = 1024 * 1024;
+/// What the names of an outside owner's notes weigh together, at most: a page gets them all at once.
+pub const NOTE_NAMES: u64 = MB;
+
+/// Why guests get no new notes, for the owner of an outside share; none while they fit. All of them
+/// weigh `weight` bytes, of the `most` a share holds, and their names alone `names`.
+pub fn notes_refusal(weight: u64, names: u64, most: u64) -> Option<String> {
+    let (what, size, most) = if weight > most {
+        ("yours take", weight, most)
+    } else if names > NOTE_NAMES {
+        ("the names of yours take", names, NOTE_NAMES)
+    } else {
+        return None;
+    };
     // Rounded up: just over the limit never reads as the limit.
     let tenths = (size * 10).div_ceil(MB);
-    format!(
-        "Guests get no new notes: yours take {}.{} MB, more than the {} MB a share holds; delete some, or move them out of the notes folder",
+    Some(format!(
+        "Guests get no new notes: {what} {}.{} MB, more than the {} MB a share holds; delete some, or move them out of the notes folder",
         tenths / 10,
         tenths % 10,
         most / MB,
-    )
+    ))
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]

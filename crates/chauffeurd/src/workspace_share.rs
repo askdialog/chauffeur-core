@@ -1228,8 +1228,9 @@ impl WorkspaceShares {
         }
     }
 
-    /// The notes written or removed since `listing`. None while all of them weigh more than `most`:
-    /// guests keep those they have, and the owner reads why in the share's state.
+    /// The notes written or removed since `listing`. None while all of them, or their names, weigh
+    /// more than an outside share holds (`most`): guests keep those they have, and the owner reads
+    /// why in the share's state.
     fn notes_to_send(
         &self,
         workspace_id: &str,
@@ -1243,8 +1244,8 @@ impl WorkspaceShares {
                 let size = std::fs::metadata(dir.join(path)).map_or(0, |m| m.len());
                 note_weight(path, size)
             });
-            let weight = weight.sum();
-            (weight > most).then(|| notes_refusal(weight, most))
+            let names = now.keys().map(|path| path.len() as u64);
+            notes_refusal(weight.sum(), names.sum(), most)
         });
         let mut told = true;
         self.update_link(workspace_id, |l| {

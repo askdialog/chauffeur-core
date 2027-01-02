@@ -16,6 +16,7 @@ use chauffeur_protocol::workspace_share::{
 };
 use tokio::sync::mpsc;
 
+use crate::store::NotesRefused;
 use crate::workspace::{
     GuestConnection, delete_comment, delete_suggestion, merge_suggestions, new_comment,
     new_suggestion, shown_suggestions, valid_notes,
@@ -653,8 +654,8 @@ fn leave_guest(service: &Service, share_id: &str, id: u64) {
 }
 
 fn storage_refusal(error: &anyhow::Error) -> Option<String> {
-    if let Some(full) = error.downcast_ref::<crate::store::NotesFull>() {
-        return Some(full.to_string());
+    if let Some(refused) = error.downcast_ref::<NotesRefused>() {
+        return Some(refused.to_string());
     }
     if error.downcast_ref::<&str>() == Some(&crate::store::PENDING_LIMIT) {
         return Some(crate::store::PENDING_LIMIT.into());
@@ -680,8 +681,8 @@ pub(crate) struct Bounded<T, const N: usize>(pub(crate) Vec<T>);
 fn message_lists_are_bounded_and_unknown_kinds_do_not_decode() {
     let notes =
         |n| serde_json::json!({"type":"notes","changed":[],"removed":vec!["a";n]}).to_string();
-    assert!(read_daemon(&notes(5000)).is_ok());
-    assert!(read_daemon(&notes(5001)).is_err());
+    assert!(read_daemon(&notes(MOST_NOTES)).is_ok());
+    assert!(read_daemon(&notes(MOST_NOTES + 1)).is_err());
     assert!(matches!(
         read_daemon(r#"{"type":"future"}"#),
         Ok(Push::Unknown)
@@ -727,6 +728,9 @@ enum Push<'a> {
 }
 
 pub(crate) const MAX_EVENT: usize = 4 * 1024 * 1024;
+/// The notes a message changes, or removes, at most: a daemon's first has all of them.
+const MOST_NOTES: usize = 100_000;
+const UNREAD_NOTES: &str = "Guests get no new notes: the service could not read the list of yours; a share holds 100,000 at most, so delete some, or move them out of the notes folder";
 
 pub(crate) fn read_event(
     json: &str,
@@ -763,7 +767,7 @@ pub(crate) fn read_event(
     })
 }
 
-fn read_daemon(body: &str) -> serde_json::Result<Push<'_>> {
+fn read_daemon(body: &str) -> anyhow::Result<Push<'_>> {
     #[derive(serde::Deserialize)]
     struct Kind {
         r#type: String,
@@ -776,8 +780,8 @@ fn read_daemon(body: &str) -> serde_json::Result<Push<'_>> {
     }
     #[derive(serde::Deserialize)]
     struct Notes {
-        changed: Bounded<chauffeur_protocol::workspace_share::SharedNote, 5_000>,
-        removed: Bounded<String, 5_000>,
+        changed: Bounded<chauffeur_protocol::workspace_share::SharedNote, MOST_NOTES>,
+        removed: Bounded<String, MOST_NOTES>,
     }
     let kind = serde_json::from_str::<Kind>(body)?.r#type;
     if matches!(kind.as_str(), "history" | "events") {
@@ -794,7 +798,10 @@ fn read_daemon(body: &str) -> serde_json::Result<Push<'_>> {
     }
     Ok(Push::Other(match kind.as_str() {
         "notes" => {
-            let m: Notes = serde_json::from_str(body)?;
+            // What comes after them would not make up for these: at its next connection the daemon
+            // sends all it has.
+            let m: Notes =
+                serde_json::from_str(body).map_err(|_| NotesRefused(UNREAD_NOTES.into()))?;
             FromWorkspaceDaemon::Notes {
                 changed: m.changed.0,
                 removed: m.removed.0,
@@ -804,9 +811,7 @@ fn read_daemon(body: &str) -> serde_json::Result<Push<'_>> {
             return Ok(Push::Unknown);
         }
         _ if body.len() > 4 * 1024 * 1024 => {
-            return Err(serde::de::Error::custom(
-                "this kind of message is never that large",
-            ));
+            anyhow::bail!("this kind of message is never that large");
         }
         _ => serde_json::from_str(body)?,
     }))

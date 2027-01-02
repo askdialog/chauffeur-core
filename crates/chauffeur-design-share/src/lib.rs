@@ -2377,6 +2377,21 @@ mod tests {
         }
     }
 
+    /// Why the service ends a daemon's connection.
+    async fn refusal(ws: &mut Socket) -> String {
+        use chauffeur_protocol::workspace_share::ToWorkspaceDaemon;
+        use futures_util::StreamExt;
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+            let next = next.expect("a refusal").unwrap().unwrap();
+            if let Ok(ToWorkspaceDaemon::Refused { reason }) =
+                serde_json::from_str(next.to_text().unwrap_or_default())
+            {
+                return reason;
+            }
+        }
+    }
+
     /// Whether the service still answers on this connection.
     async fn answers(ws: &mut Socket) -> bool {
         use futures_util::{SinkExt, StreamExt};
@@ -2612,8 +2627,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_daemon_s_first_notes_are_all_it_has_and_over_the_limit_it_is_told_why() {
-        use chauffeur_protocol::workspace_share::ToWorkspaceDaemon;
-        use futures_util::{SinkExt, StreamExt};
+        use futures_util::SinkExt;
         let (_dir, s) = service(Auth::InsecureDev);
         for (id, email, most) in [
             ("ab", "user@example.com", None),
@@ -2657,20 +2671,45 @@ mod tests {
         for i in 10..27 {
             ws.send(notes(&[&format!("{i}.md")]).into()).await.unwrap();
         }
-        let told = async {
-            loop {
-                let told = ws.next().await.unwrap().unwrap();
-                if let Ok(message) = serde_json::from_str(told.to_text().unwrap_or_default()) {
-                    break message;
-                }
-            }
-        };
-        let told = tokio::time::timeout(Duration::from_secs(5), told).await;
-        assert!(matches!(
-            told.unwrap(),
-            ToWorkspaceDaemon::Refused { reason } if reason.starts_with("Guests get no new notes: yours take 17.0 MB")
-        ));
+        let why = refusal(&mut ws).await;
+        assert!(
+            why.starts_with("Guests get no new notes: yours take 17.0 MB"),
+            "{why}"
+        );
         assert_eq!(s.store.note_paths("cd", "").unwrap().len(), 16);
+    }
+
+    #[tokio::test]
+    async fn notes_the_service_cannot_read_end_the_connection_and_leave_those_it_has() {
+        use futures_util::SinkExt;
+        let (_dir, s) = service(Auth::InsecureDev);
+        let owner = s.identity_from_token("dev:user@example.com").await.unwrap();
+        s.store
+            .create_workspace_share("ab", &owner.author(), "Workspace", &[], None, 1)
+            .unwrap();
+        let address = served(&s).await;
+        let open = || daemon(address, "workspace-shares/ab", "user@example.com");
+        let notes = |count: usize| {
+            let note =
+                |i| serde_json::json!({"path": format!("{i}.md"), "text": "", "modified_ms": 1});
+            let changed: Vec<_> = (0..count).map(note).collect();
+            serde_json::json!({"type": "notes", "changed": changed, "removed": []}).to_string()
+        };
+        let mut ws = open().await;
+        ws.send(notes(5_001).into()).await.unwrap();
+        assert!(answers(&mut ws).await);
+        let held = s.store.note_paths("ab", "").unwrap();
+        assert_eq!(held.len(), 5_001);
+
+        // What comes next is not taken for all the daemon has.
+        let mut ws = open().await;
+        for count in [100_001, 1] {
+            let _ = ws.send(notes(count).into()).await;
+        }
+        let why = refusal(&mut ws).await;
+        assert!(why.contains("a share holds 100,000 at most"), "{why}");
+        assert!(!answers(&mut ws).await);
+        assert!(s.store.note_paths("ab", "").unwrap() == held);
     }
 
     #[tokio::test]

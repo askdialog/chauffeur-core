@@ -20917,6 +20917,22 @@ async fn an_outside_owner_s_notes_over_the_limit_wait_while_their_share_stays_li
         service.store.notes_page(&id, "").unwrap()[0].path,
         "research/12.md"
     );
+
+    // Light ones, whose names alone take more than 1 MB.
+    let named = (0..3).fold(notes.join("named"), |dir, _| dir.join("n".repeat(250)));
+    std::fs::create_dir_all(&named).unwrap();
+    for i in 0..1400 {
+        std::fs::write(named.join(format!("{i}.md")), "x").unwrap();
+    }
+    let told = notice(true).await.unwrap();
+    assert!(
+        told.starts_with(
+            "Guests get no new notes: the names of yours take 1.1 MB, more than the 1 MB"
+        ),
+        "{told}"
+    );
+    std::fs::remove_dir_all(notes.join("named")).unwrap();
+    assert!(notice(false).await.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

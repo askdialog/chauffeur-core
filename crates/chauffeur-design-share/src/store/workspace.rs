@@ -479,11 +479,12 @@ impl Store {
         Ok(kept)
     }
 
-    /// What a snapshot holds whole: everything but the notes, which go by pages. A chat's history
-    /// travels separately.
+    /// What a snapshot holds whole: of the notes, their names alone, as they go by pages. A chat's
+    /// history travels separately.
     pub(crate) fn snapshot_bytes(&self, id: &str) -> anyhow::Result<u64> {
         Ok(self.conn.lock().unwrap().query_row(
             "SELECT comment_bytes +
+             (SELECT coalesce(sum(octet_length(path)),0) FROM workspace_notes WHERE share_id=?1) +
              (SELECT coalesce(sum(octet_length(json)),0) FROM workspace_chats WHERE share_id=?1) +
              (SELECT coalesce(sum(octet_length(json)),0) FROM workspace_suggestions WHERE share_id=?1)
              FROM workspace_shares WHERE id=?1",
@@ -1179,10 +1180,11 @@ mod tests {
             .change_workspace_notes("w1", &[note("b.md", "b2")], &["a.md".into()])
             .unwrap();
         assert_eq!(store.notes_page("w1", "").unwrap(), [note("b.md", "b2")]);
-        // They are read by pages: what is loaded whole is the rest.
-        assert_eq!(store.snapshot_bytes("w1").unwrap(), 0);
+        // They are read by pages: what is loaded whole is their names, and the rest.
+        let names = "b.md".len() as u64;
+        assert_eq!(store.snapshot_bytes("w1").unwrap(), names);
         store.set_workspace_chats("w1", &[chat("c1")]).unwrap();
-        assert!(store.snapshot_bytes("w1").unwrap() > 0);
+        assert!(store.snapshot_bytes("w1").unwrap() > names);
     }
 
     #[test]
@@ -1242,6 +1244,26 @@ mod tests {
         assert!(push("out", &two, &["00.md", "00.md"]).is_err());
         assert_eq!(store.note_paths("out", "").unwrap(), kept);
         push("out", &two, &["00.md", "01.md"]).unwrap();
+
+        // Their names hold 1 MB together, as a page gets them all at once.
+        let kept = store.note_paths("out", "").unwrap();
+        store.change_workspace_notes("out", &[], &kept).unwrap();
+        let long = |name: &str| SharedNote {
+            path: format!("{}/{name}.md", "d".repeat(MB / 2 - 5)),
+            text: String::new(),
+            modified_ms: 1,
+        };
+        push("out", &[long("a"), long("b")], &[]).unwrap();
+        let why = push("out", &[note("c.md", 1)], &[]).unwrap_err();
+        assert_eq!(
+            why,
+            "Guests get no new notes: the names of yours take 1.1 MB, more than the 1 MB a share \
+             holds; delete some, or move them out of the notes folder"
+        );
+        // A note that changes, or takes another's place, needs no more.
+        push("out", &[note(&long("a").path, 1)], &[]).unwrap();
+        push("out", &[long("c")], &[&long("a").path]).unwrap();
+        push("team", &[long("a"), long("b"), long("c")], &[]).unwrap();
 
         for i in 0..18 {
             push("team", &[note(&format!("{i:02}.md"), 1)], &[]).unwrap();
