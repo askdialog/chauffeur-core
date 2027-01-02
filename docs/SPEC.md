@@ -918,7 +918,10 @@ Google Workspace and invited addresses, or everyone with a verified Google
 account ([decision](adr/phone-for-everyone.md)). The computer
 uses the signed-in account for relay authorization and the existing QR flow for
 iOS and Android. On a managed relay, users can check and activate this access in
-Settings › Connections after signing in. Removing an invitation closes existing relay
+Settings › Connections after signing in. A browser launcher that fails to start
+or exits unsuccessfully ends Google sign-in immediately. The user must retry
+because the one-time callback address closes with that attempt.
+Removing an invitation closes existing relay
 sessions when the policy is applied. This grants no access to the Office or Slack.
 
 An approved phone can ask for the computer's name. On macOS this is ComputerName.
