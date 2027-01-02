@@ -1,7 +1,7 @@
 // playwright-core reads its own package.json and browsers.json through a path built from
 // `__dirname`. `bun build --compile` freezes `__dirname` to the build machine's checkout and
 // does not embed those files, so the released sidecar died at start on every other machine
-// (0.51.0). patches/playwright-core@1.66.0.patch turns them into static requires, which the
+// (0.51.0). patches/playwright-core@1.66.1.patch turns them into static requires, which the
 // bundler embeds. A new playwright-core version must keep that true.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";

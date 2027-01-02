@@ -12,7 +12,7 @@ retains its original license and attribution.
   Regenerating the bindings must preserve these files and update their provenance when the
   Codex version changes.
 
-- **Playwright** — `playwright-core` `1.66.0`, compiled into the sidecar binary for Chauffeur's
+- **Playwright** — `playwright-core` `1.66.1`, compiled into the sidecar binary for Chauffeur's
   browser for agents (`sidecar/src/browser/`). Playwright is Copyright Microsoft Corporation and
   Google Inc., licensed under [Apache-2.0](sidecar/licenses/playwright-core-LICENSE); its
   [notice](sidecar/licenses/playwright-core-NOTICE) and
