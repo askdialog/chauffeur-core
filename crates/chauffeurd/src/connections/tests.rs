@@ -200,6 +200,12 @@ fn id() -> ConnectionParams {
 }
 
 impl Fixture {
+    async fn online() -> (Self, SessionConnection) {
+        let f = Self::new().await;
+        f.connect(ConnectionLevel::Write).await;
+        let c = f.session(false).await;
+        (f, c)
+    }
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(&dir);
@@ -576,19 +582,7 @@ async fn the_level_and_rotated_grant_survive_a_restart_but_the_agent_bearer_does
     f.connect(ConnectionLevel::Read).await;
     let c = f.session(false).await;
     f.rpc(&c, "tools/list", "", false).await;
-    let mut next = Hub::new(
-        Weak::new(),
-        &f.daemon.paths,
-        true,
-        f.daemon.shutdown.clone(),
-        f.hub.client.clone(),
-    );
-    Arc::get_mut(&mut next).unwrap().services = vec![Service::new((
-        "fake",
-        "Fake",
-        "Testing",
-        &format!("{}/mcp", f.fake.root),
-    ))];
+    let next = restart(&f);
     let resumed = next
         .open("same", "workspace", false)
         .await
@@ -601,7 +595,7 @@ async fn the_level_and_rotated_grant_survive_a_restart_but_the_agent_bearer_does
 }
 
 #[tokio::test]
-async fn a_rotated_token_that_cannot_be_saved_never_reaches_mcp() {
+async fn a_locked_keyring_does_not_lose_the_rotated_token() {
     let f = Fixture::new().await;
     f.connect(ConnectionLevel::Write).await;
     let c = f.session(false).await;
@@ -616,9 +610,22 @@ async fn a_rotated_token_that_cannot_be_saved_never_reaches_mcp() {
         .send()
         .await
         .unwrap();
-    assert_eq!(result.status(), 401);
+    assert_eq!(result.status(), 200);
     assert_eq!(f.fake.refreshes.load(SeqCst), 1);
-    assert_eq!(f.fake.writes.load(SeqCst), 0);
+    assert_eq!(f.fake.writes.load(SeqCst), 1);
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::rename(f.daemon.paths.home.join("old"), folder).unwrap();
+    let after_crash = restart(&f);
+    after_crash.restore().await.unwrap();
+    assert_eq!(after_crash.tools()[0].status, Status::Expired);
+    f.rpc(&c, "ping", "", false).await;
+    let after_retry = restart(&f);
+    after_retry.restore().await.unwrap();
+    assert_eq!(after_retry.tools()[0].status, Status::On);
+    let grant = vault::load(&f.hub.secrets, &f.hub.services[0].key())
+        .unwrap()
+        .unwrap();
+    assert_eq!(serde_json::to_value(grant).unwrap()["refresh"], refresh(1));
 }
 
 #[tokio::test]
@@ -636,5 +643,45 @@ async fn write_uses_the_challenge_and_never_asks_for_every_server_scope() {
                 .map(String::as_str),
             expected
         );
+    }
+}
+
+fn restart(f: &Fixture) -> Arc<Hub> {
+    let mut next = Hub::new(
+        Arc::downgrade(&f.daemon),
+        &f.daemon.paths,
+        true,
+        f.daemon.shutdown.clone(),
+        f.hub.client.clone(),
+    );
+    Arc::get_mut(&mut next).unwrap().services = vec![Service::new((
+        "fake",
+        "Fake",
+        "Testing",
+        &format!("{}/mcp", f.fake.root),
+    ))];
+
+    next
+}
+
+#[tokio::test]
+async fn startup_retries_an_unreadable_store_at_most_once_a_minute() {
+    let (f, _) = Fixture::online().await;
+    for list in [true, false] {
+        let folder = f.daemon.paths.home.join("secrets");
+        let hidden = f.daemon.paths.home.join("hidden");
+        std::fs::rename(&folder, &hidden).unwrap();
+        let next = restart(&f);
+        let call = || next.handle(ClientCall::ConnectionsList(EmptyParams {}));
+        assert_eq!(call().await.unwrap().tools[0].status, Status::Off);
+        std::fs::rename(&hidden, &folder).unwrap();
+        assert!(next.open("test", "work", false).await.unwrap().is_empty());
+        next.services[0].state.lock().unwrap().last_probe =
+            Some(Instant::now() - Duration::from_secs(61));
+        if list {
+            assert_eq!(call().await.unwrap().tools[0].status, Status::On);
+        } else {
+            assert_eq!(next.open("test", "work", false).await.unwrap().len(), 1);
+        }
     }
 }

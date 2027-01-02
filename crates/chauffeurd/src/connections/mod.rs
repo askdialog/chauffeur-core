@@ -39,7 +39,6 @@ pub(crate) struct Hub {
     client: Client,
     services: Vec<Service>,
     secrets: Arc<Secrets>,
-    ready: OnceCell<()>,
     host: OnceCell<String>,
     sessions: Mutex<HashMap<String, Session>>,
     shutdown: CancellationToken,
@@ -54,11 +53,13 @@ struct Service {
 }
 
 struct Credentials {
+    unsaved: bool,
     grant: oauth::Grant,
     access: Option<oauth::Access>,
 }
 
 struct State {
+    last_probe: Option<Instant>,
     tool: Tool,
     pending: Option<Pending>,
 }
@@ -88,6 +89,7 @@ impl Service {
             credentials: AsyncMutex::new(None),
             state: Mutex::new(State {
                 pending: None,
+                last_probe: None,
                 tool: Tool {
                     id: id.into(),
                     name: name.into(),
@@ -162,7 +164,6 @@ impl Hub {
             client,
             services,
             secrets: Arc::new(Secrets::for_paths(paths)),
-            ready: OnceCell::new(),
             host: OnceCell::new(),
             sessions: Mutex::default(),
             shutdown,
@@ -170,32 +171,63 @@ impl Hub {
     }
 
     async fn restore(&self) -> Result<()> {
-        self.ready
-            .get_or_try_init(|| async {
-                for service in &self.services {
-                    let key = service.key();
-                    let secrets = self.secrets.clone();
-                    let loaded = tokio::task::spawn_blocking(move || vault::load(&secrets, &key))
-                        .await
-                        .map_err(|_| unavailable())?;
-                    match loaded {
-                        Ok(Some(grant)) => {
-                            let level = grant.level;
-                            *service.credentials.lock().await = Some(Credentials {
-                                grant,
-                                access: None,
-                            });
-                            let mut state = service.state.lock().unwrap();
-                            state.tool.level = level;
-                            state.tool.status = Status::On;
-                        }
-                        Ok(None) => {}
-                        Err(_) => service.state.lock().unwrap().tool.status = Status::Expired,
-                    }
+        for service in &self.services {
+            if service.active().status == Status::On {
+                continue;
+            }
+            let mut credentials = service.credentials.lock().await;
+            if credentials.is_some() {
+                continue;
+            }
+            {
+                let mut state = service.state.lock().unwrap();
+                if state.pending.is_some()
+                    || state
+                        .last_probe
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+                {
+                    continue;
                 }
-                Ok::<_, Error>(())
-            })
-            .await?;
+                state.last_probe = Some(Instant::now());
+            }
+            if let Some(d) = self.daemon.upgrade()
+                && d.store.kv_get(&service.key())?.is_some()
+            {
+                service.state.lock().unwrap().tool.status = Status::Expired;
+                continue;
+            }
+            let key = service.key();
+            let secrets = self.secrets.clone();
+            let loaded = tokio::task::spawn_blocking(move || vault::load(&secrets, &key))
+                .await
+                .map_err(|_| unavailable())?;
+            match loaded {
+                Ok(Some(grant)) => {
+                    let level = grant.level;
+                    *credentials = Some(Credentials {
+                        grant,
+                        access: None,
+                        unsaved: false,
+                    });
+                    let mut state = service.state.lock().unwrap();
+                    state.tool.level = level;
+                    state.tool.status = Status::On;
+                    drop(state);
+                    self.publish(true);
+                }
+                Ok(None) => {}
+                Err(_) => service.state.lock().unwrap().tool.status = Status::Expired,
+            }
+        }
+        Ok(())
+    }
+
+    // Only a marker goes into SQLite. A restart must never reuse the previous
+    // refresh token after rotation if the keyring could not take the new one.
+    fn mark_expired(&self, service: &Service) -> Result<()> {
+        if let Some(d) = self.daemon.upgrade() {
+            d.store.kv_set(&service.key(), "expired")?
+        }
         Ok(())
     }
 
@@ -208,7 +240,11 @@ impl Hub {
         })
         .await
         .map_err(|_| unavailable())?
-        .map_err(|_| unavailable())
+        .map_err(|_| unavailable())?;
+        if let Some(d) = self.daemon.upgrade() {
+            d.store.kv_delete(&service.key())?
+        }
+        Ok(())
     }
 
     fn service(&self, id: &str) -> Result<&Service> {
@@ -271,6 +307,7 @@ impl Hub {
                             grant.level = p.level;
                             self.save(service, Some(grant.clone())).await?;
                             current.grant = grant;
+                            current.unsaved = false;
                             service.state.lock().unwrap().tool.level = p.level;
                             self.publish(true);
                         }
@@ -328,6 +365,7 @@ impl Hub {
             {
                 *credentials = Some(Credentials {
                     grant,
+                    unsaved: false,
                     access: Some(access),
                 });
                 let mut state = service.state.lock().unwrap();
@@ -383,6 +421,14 @@ impl Hub {
             ))
         };
         let current = credentials.as_mut().ok_or_else(expired)?;
+        if current.unsaved
+            && self
+                .save(service, Some(current.grant.clone()))
+                .await
+                .is_ok()
+        {
+            current.unsaved = false;
+        }
         if let Some(access) = &current.access
             && access.until > Instant::now()
         {
@@ -390,14 +436,17 @@ impl Hub {
         }
         match current.grant.refresh(&self.client).await {
             Ok((grant, access)) => {
-                if self.save(service, Some(grant.clone())).await.is_ok() {
-                    let value = access.value.clone();
-                    *current = Credentials {
-                        grant,
-                        access: Some(access),
-                    };
-                    return Ok(value);
+                let unsaved = self.save(service, Some(grant.clone())).await.is_err();
+                let value = access.value.clone();
+                *current = Credentials {
+                    grant,
+                    access: Some(access),
+                    unsaved,
+                };
+                if unsaved {
+                    self.mark_expired(service)?;
                 }
+                return Ok(value);
             }
             Err(oauth::Failure::Temporary) => {
                 return Err(Error::Unavailable(
@@ -406,12 +455,17 @@ impl Hub {
             }
             Err(oauth::Failure::Expired) => {}
         }
+        self.expire(service, &mut credentials).await;
+        Err(expired())
+    }
+
+    async fn expire(&self, service: &Service, credentials: &mut Option<Credentials>) {
         *credentials = None;
         service.cancel();
         service.state.lock().unwrap().tool.status = Status::Expired;
         let _ = self.save(service, None).await;
+        let _ = self.mark_expired(service);
         self.publish(false);
-        Err(expired())
     }
 
     pub async fn open(
