@@ -1575,6 +1575,26 @@ methods! {
         #[access(Any)]
         #[relay(Local)]
         WorkspaceOpen(OpenParams) -> OpenResult,
+        #[serde(rename = "connections.list")]
+        #[access(User)]
+        #[relay(Local)]
+        ConnectionsList(EmptyParams) -> Connections,
+        #[serde(rename = "connections.connect")]
+        #[access(User)]
+        #[relay(Local)]
+        ConnectionsConnect(ConnectionLevelParams) -> ConnectionLogin,
+        #[serde(rename = "connections.cancel")]
+        #[access(User)]
+        #[relay(Local)]
+        ConnectionsCancel(ConnectionParams) -> Connections,
+        #[serde(rename = "connections.set_level")]
+        #[access(User)]
+        #[relay(Local)]
+        ConnectionsSetLevel(ConnectionLevelParams) -> ConnectionLogin,
+        #[serde(rename = "connections.disconnect")]
+        #[access(User)]
+        #[relay(Local)]
+        ConnectionsDisconnect(ConnectionParams) -> Connections,
         /// Individual Slack sign-in and imports; credentials stay with the daemon.
         #[serde(rename = "slack.status")]
         #[access(User)]
@@ -6115,6 +6135,79 @@ pub struct SlackIdentity {
 pub struct SlackStatus {
     pub identity: Option<SlackIdentity>,
     pub pending: bool,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ConnectionParams {
+    pub id: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ConnectionLevelParams {
+    pub id: String,
+    pub level: ConnectionLevel,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct Connections {
+    pub tools: Vec<Tool>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct ConnectionLogin {
+    pub tools: Vec<Tool>,
+    /// Open in the system browser. Absent when the preview is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct Tool {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub status: ConnectionStatus,
+    pub level: ConnectionLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<ToolUseInfo>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ToolUseInfo {
+    pub at: String,
+    pub workspace: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionStatus {
+    Off,
+    Connecting,
+    On,
+    Expired,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionLevel {
+    Read,
+    #[default]
+    Write,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

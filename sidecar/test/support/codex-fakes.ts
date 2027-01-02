@@ -123,6 +123,8 @@ export class FakeAppServer implements AppServer {
         return this.rateLimits;
       case "account/read":
         return this.account;
+      case "getAuthStatus":
+        return { authMethod: "chatgpt", authToken: null, requiresOpenaiAuth: true };
       case "account/login/start":
         if (params.type === "chatgptDeviceCode") {
           return { type: "chatgptDeviceCode", loginId: "device-1", verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD-1234" };

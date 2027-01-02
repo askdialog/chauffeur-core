@@ -26,6 +26,7 @@ import { PROPOSE_CHANGE_TOOL, RECORD_ANSWER_TOOL } from "../propose-tool.ts";
 import { PROPOSE_RUN_COMMAND_TOOL } from "../run-command-tool.ts";
 import { SESSION_ENSURE_TOOL } from "../session-tool.ts";
 import { READ_BOARD_TOOL, UPDATE_BOARD_TOOL } from "../board-tools.ts";
+import type { ClaudeConnections } from "./connections.ts";
 import { launchFileRules } from "../../guard/launch-files.ts";
 import { readOnlyAllowedDomains } from "../../guard/read-only-guard.ts";
 
@@ -191,6 +192,8 @@ export interface OptionDeps {
   designBrowser?: McpSdkServerConfigWithInstance;
   /** The user's own Playwright MCP servers, left out of a session given Chauffeur's browser. */
   userPlaywright?: ClaudePlaywright;
+  /** The tools connected once for every agent, and what they take the place of. */
+  connections?: ClaudeConnections;
 }
 
 /**
@@ -316,6 +319,16 @@ export function buildClaudeOptions(params: SessionStartParams, deps: OptionDeps)
     if (playwright.plugins.length > 0) {
       settings.enabledPlugins = { ...settings.enabledPlugins, ...Object.fromEntries(playwright.plugins.map((id) => [id, false])) };
     }
+  }
+  if (deps.connections) {
+    const { servers, denied, always } = deps.connections;
+    options.mcpServers = { ...options.mcpServers, ...servers };
+    // Any program of this machine reads a command line: their tokens go in over the input, and so does
+    // the command of a program of the user's that is refused, which may hold a key.
+    options.mcpServersDelivery = options.settingsDelivery = "initialize";
+    settings.deniedMcpServers = [...(settings.deniedMcpServers ?? []), ...denied];
+    // Claude Code is told too: auto mode would check a call that the chat alone allows.
+    if (always.length > 0) addRules(settings, "allow", always);
   }
   if (Object.keys(settings).length > 0) options.settings = settings;
   if (params.resume_session_id) options.resume = params.resume_session_id;

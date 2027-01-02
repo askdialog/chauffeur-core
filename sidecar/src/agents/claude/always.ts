@@ -8,8 +8,9 @@
 
 import type { PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 import { isAbsolute, resolve, sep } from "node:path";
-import type { AlwaysRule } from "../../protocol.ts";
+import type { AlwaysRule, SessionConnection } from "../../protocol.ts";
 import { toolRule } from "../always-rule.ts";
+import { keptRule } from "../connections.ts";
 
 export interface Rule {
   toolName: string;
@@ -18,9 +19,10 @@ export interface Rule {
 
 /** What Always allow remembers for a call, and what it hands Claude Code. */
 export interface AlwaysAllow {
+  /** As this session reads them. */
   rules: Rule[];
   updatedPermissions: PermissionUpdate[];
-  /** What each rule lets through, and where, for the card that asks. */
+  /** Each of them in the same order, as the chat keeps it: what it lets through, and where, for the card that asks. */
   offered: AlwaysRule[];
 }
 
@@ -61,6 +63,21 @@ export function alwaysAllow(toolName: string, input: Record<string, unknown>, su
   // Claude Code reads a bare `*` as anything: escaped, the rule it is given lets this command alone through.
   const escaped = { toolName, ruleContent: command.includes("*") ? command.replace(/[\\*]/g, "\\$&") : command };
   return { rules: [rule], updatedPermissions: session(escaped), offered: [{ rule: ruleText(rule), reach: "command", of: command }] };
+}
+
+/**
+ * The same on a tool Chauffeur connected, whose server goes by the name of the user's own in this
+ * session (connections.ts). The daemon keeps the rule for each of Claude's chats, and forgets it once
+ * the tool is disconnected; Claude Code is given it for the session only. Under their server's name,
+ * or in the workspace's settings, it would then allow theirs.
+ */
+export function alwaysConnected(toolName: string, server: string, connection: SessionConnection): AlwaysAllow {
+  const rule = { toolName };
+  return {
+    rules: [rule],
+    updatedPermissions: [{ type: "addRules", rules: [rule], behavior: "allow", destination: "session" }],
+    offered: [{ ...toolRule(toolName), rule: keptRule(connection, toolName.slice(`mcp__${server}__`.length)), kept_in: "everywhere" }],
+  };
 }
 
 /**

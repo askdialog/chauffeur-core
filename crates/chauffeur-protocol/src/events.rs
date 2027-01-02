@@ -74,6 +74,7 @@ impl Event {
                 RegistryEvent::WorkspaceUpserted { workspace } => Some(&workspace.id),
                 RegistryEvent::ChatUpserted { chat } => Some(&chat.workspace_id),
                 RegistryEvent::ExtensionsChanged { .. }
+                | RegistryEvent::Connections { .. }
                 | RegistryEvent::ModelsChanged
                 | RegistryEvent::LoadoutChanged { .. }
                 | RegistryEvent::SectionsChanged { .. }
@@ -153,6 +154,9 @@ pub struct MemoryCulprit {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]
 pub enum RegistryEvent {
+    Connections {
+        tools: Vec<crate::client::Tool>,
+    },
     /// Activation changed on this machine; clients discard views of disabled extensions.
     ExtensionsChanged {
         extensions: Vec<crate::extensions::ExtensionInfo>,
@@ -684,11 +688,15 @@ pub enum ChatEvent {
         schema: Option<Value>,
         url: Option<String>,
         error: Option<String>,
-        /// What Always allow on it would keep allowing in the chat, offered for a confirmation with
-        /// nothing to fill in (`cua_repl: Allow Computer Use to use "Google Chrome"?`).
+        /// What Always allow on it would keep allowing, offered for a confirmation with nothing to
+        /// fill in (`cua_repl: Allow Computer Use to use "Google Chrome"?`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         rule: Option<String>,
+        /// Where that holds beyond the chat; absent when in the chat only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        kept_in: Option<RuleKeptIn>,
     },
     Question {
         request_id: String,
@@ -1112,7 +1120,7 @@ pub enum RuleReach {
 pub enum RuleKeptIn {
     /// In each chat of the workspace: Claude Code writes it to its settings there.
     Workspace,
-    /// In every workspace: the user's own settings.
+    /// In every workspace: the user's own settings, or the daemon for a tool it connected.
     Everywhere,
 }
 

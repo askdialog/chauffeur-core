@@ -26,6 +26,7 @@ import type {
   SectionInfo,
   SlashCommand,
   TicketRef,
+  Tool,
   TransferInfo,
   WorkerInfo,
   WorkspaceInfo,
@@ -281,6 +282,8 @@ export type AppState = {
   phoneTrust: number;
   /** How many times the Linear key was changed in Settings since the app started. */
   linearKeys: number;
+  /** The tools connected once for every agent, or that could be; none where the daemon offers none. */
+  agentTools: Tool[];
   /** A thread a design chat's canvas, or a shared workspace's chat, opens once it shows (a mention clicked in the sidebar). */
   threadTarget: { chat: string; thread: string } | null;
   /** A design chat's tab shows its canvas alone, the chat column hidden (⌘\, kept for the app). */
@@ -404,6 +407,7 @@ export const useApp = create<AppState>(() => ({
   slackSignedOut: false,
   phoneTrust: 0,
   linearKeys: 0,
+  agentTools: [],
   threadTarget: null,
   designChatHidden: localStorage.getItem(DESIGN_CHAT_HIDDEN_KEY) === "1",
   workspaceColors: storedWorkspaceColors(localStorage.getItem(WORKSPACE_COLORS_KEY)),
@@ -1265,6 +1269,14 @@ async function loadMentions() {
   }
 }
 
+// --- the tools connected once for every agent; the user's gestures on them are in `state/agentTools.ts` ---
+
+/** Read at each connection: an event tells each change. A daemon that has none, or that is older, leaves the list empty. */
+async function loadAgentTools() {
+  const tools = await client.call("connections.list", {}).then((answer) => answer.tools, () => []);
+  set({ agentTools: tools });
+}
+
 // --- the Inbox (docs/adr/inbox.md); its items and actions are in `state/inbox.ts` ---
 
 const reviewGate = new SnapshotGate();
@@ -2118,6 +2130,8 @@ function onRegistry(envelope: EventEnvelope) {
     set({ inboxLater: event.event.later });
   } else if (event.event.type === "worker_stop_changed") {
     void loadWorkersStillOn(true);
+  } else if (event.event.type === "connections") {
+    set({ agentTools: event.event.tools });
   } else if (event.event.type === "remote_trust_changed") {
     // Settings › Connections reads the phones again.
     set((s) => ({ phoneTrust: s.phoneTrust + 1 }));
@@ -2263,6 +2277,7 @@ export function startApp() {
       void loadInboxLater();
       void loadMemoryWarning();
       void loadWorkersStillOn();
+      void loadAgentTools();
       void loadExtensions().catch((error) => toast(`Could not load extensions: ${errorMessage(error)}`, "error"));
       resumeFailedTurns();
       if (get().repos == null) void loadRepos();

@@ -18,6 +18,7 @@ import { type CloneMemory, memoriesGiven, memoriesPrompt, readCloneMemories } fr
 import type { AgentSession, SessionChanges, SessionHost } from "../agent.ts";
 import { toolRule } from "../always-rule.ts";
 import { attachmentNote, isImage } from "../attachments.ts";
+import { keptRule } from "../connections.ts";
 import { notice } from "../claude/events.ts";
 import { PLAN_NOTE } from "../codex/options.ts";
 import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
@@ -33,6 +34,7 @@ import { type GuardedClone, withRealPaths } from "../../guard/clone-guard.ts";
 import { ACP_PROTOCOL_VERSION, type ContentBlock, type InitializeResponse, type McpServerSpec, type NewSessionResponse, type PermissionOption, type PromptResponse, type RequestPermissionOutcome, type RequestPermissionRequest, type SessionNotification, type ToolCallFields } from "../acp/protocol.ts";
 import { serveTools, type ToolsServer } from "../acp/tools-server.ts";
 import { isGitHubPullRequestRead } from "./github-reads.ts";
+import { connectedTool, vibeConnections, type VibeConnections } from "./connections.ts";
 import { vibeBrowserTools, vibeChauffeurTools } from "./tools.ts";
 import { observedWorktree } from "./worktree.ts";
 
@@ -72,6 +74,8 @@ export class VibeSession implements AgentSession {
   /** The workspace's source clones as the guard reads them. */
   private readonly clones: GuardedClone[];
   private tools: ToolsServer | undefined;
+  /** What Vibe is told of the tools connected once for every agent. */
+  private connected: VibeConnections = { servers: [], env: {}, named: new Map() };
   private state: State = "new";
   private stopping: Promise<void> | undefined;
   private sessionId = "";
@@ -131,10 +135,12 @@ export class VibeSession implements AgentSession {
     this.state = "starting";
     const base = { ...this.deps.baseEnv, ...this.params.env };
     // Given Chauffeur's browser, the user's own Playwright servers are not started in this session.
-    const env =
+    const user =
       this.params.browser && !this.params.design_dir
         ? { ...base, ...vibePlaywrightEnv({ env: base, cwd: this.params.cwd, directories: this.params.additional_directories }) }
         : base;
+    this.connected = vibeConnections(this.params, { env: user, cwd: this.params.cwd }, this.host.log);
+    const env = { ...user, ...this.connected.env };
     // A resumed session takes no instructions, so no memory either.
     const clones = this.params.memory_clones ?? [];
     if (!this.params.resume_session_id && clones.length > 0) {
@@ -215,7 +221,7 @@ export class VibeSession implements AgentSession {
     });
     const version = init.agentInfo?.version;
     if (version && version !== VIBE_VERSION) this.host.log.warn(`vibe ${version} differs from the version Chauffeur was tried with (${VIBE_VERSION})`);
-    const mcpServers = this.mcpServers();
+    const mcpServers = [...this.mcpServers(), ...this.connected.servers];
     const directories = this.params.design_dir ? [] : this.params.additional_directories;
     let opened: NewSessionResponse;
     if (this.params.resume_session_id) {
@@ -609,6 +615,9 @@ export class VibeSession implements AgentSession {
     const known = this.mapper.tool(request.toolCall.toolCallId);
     const tool = known && request.toolCall.rawInput == null ? known
       : describe({ kind: known?.kind, title: known?.title, ...request.toolCall });
+    // Nothing is asked of a tool that only lets this session read, whatever the mode.
+    const connected = connectedTool(this.connected, tool.name);
+    if (connected?.connection.reads_only) return select(request.options, "allow_once");
     const decision = decide(tool, {
       mode: this.mode,
       readOnly: this.params.read_only,
@@ -637,9 +646,12 @@ export class VibeSession implements AgentSession {
       const once = request.options.find((option) => option.kind === "allow_once");
       if (once) return { outcome: "selected", optionId: once.optionId };
     }
-    const always = alwaysRule(tool);
+    const own = alwaysRule(tool);
+    // The daemon keeps one of a tool Chauffeur connected for each of Vibe's chats. What this chat
+    // always allows of the user's own server holds for the one in its place.
+    const always: AlwaysRule = connected ? { ...own, rule: keptRule(connected.connection, connected.tool), kept_in: "everywhere" } : own;
     const { rule } = always;
-    if (this.always.has(rule)) return select(request.options, "allow_once");
+    if (this.always.has(rule) || this.always.has(own.rule)) return select(request.options, "allow_once");
     const outcome: Outcome = await this.requests.ask(
       "permission",
       (requestId) => ({ type: "permission_request", request_id: requestId, tool_name: tool.name, input: tool.input, title: tool.title, always: [always] }),

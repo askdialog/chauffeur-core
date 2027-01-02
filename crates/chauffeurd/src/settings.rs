@@ -117,6 +117,7 @@ pub struct UserSettings {
     pub office: OfficeSettings,
     pub news: NewsSettings,
     pub design_share: DesignShareSettings,
+    pub connections: ConnectionSettings,
     pub slack: SlackSettings,
     pub mobile: MobileSettings,
     pub transfer: TransferSettings,
@@ -256,6 +257,12 @@ pub struct MobileSettings {
     pub relay: String,
     /// Use Google sign-in for the distribution's relay.
     pub google_access: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ConnectionSettings {
+    pub preview: bool,
 }
 
 /// `[slack]`: the service the Slack integration signs in through and reads context from. Empty,
@@ -625,6 +632,7 @@ impl Default for UserSettings {
             office: OfficeSettings::default(),
             news: NewsSettings::default(),
             design_share: DesignShareSettings::default(),
+            connections: ConnectionSettings::default(),
             slack: SlackSettings::default(),
             mobile: MobileSettings::default(),
             transfer: TransferSettings::default(),

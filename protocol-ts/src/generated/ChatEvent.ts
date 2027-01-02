@@ -23,6 +23,7 @@ import type { QueuedMessage } from "./QueuedMessage";
 import type { ReleasedPrs } from "./ReleasedPrs";
 import type { RequestAgent } from "./RequestAgent";
 import type { RoutineNotification } from "./RoutineNotification";
+import type { RuleKeptIn } from "./RuleKeptIn";
 import type { RunCommandAnswer } from "./RunCommandAnswer";
 import type { ShareComment } from "./ShareComment";
 import type { Suggestion } from "./Suggestion";
@@ -122,10 +123,14 @@ agent?: RequestAgent,
  */
 always?: Array<AlwaysRule>, } | { "type": "mcp_elicitation", request_id: string, server_name: string, message: string, schema: JsonValue | null, url: string | null, error: string | null, 
 /**
- * What Always allow on it would keep allowing in the chat, offered for a confirmation with
- * nothing to fill in (`cua_repl: Allow Computer Use to use "Google Chrome"?`).
+ * What Always allow on it would keep allowing, offered for a confirmation with nothing to
+ * fill in (`cua_repl: Allow Computer Use to use "Google Chrome"?`).
  */
-rule?: string, } | { "type": "question", request_id: string, questions: Array<Question>, } | { "type": "session_request", request_id: string, 
+rule?: string, 
+/**
+ * Where that holds beyond the chat; absent when in the chat only.
+ */
+kept_in?: RuleKeptIn, } | { "type": "question", request_id: string, questions: Array<Question>, } | { "type": "session_request", request_id: string, 
 /**
  * The session's name, as `session.login` takes it.
  */

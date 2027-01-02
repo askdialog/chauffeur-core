@@ -118,8 +118,10 @@ export type ElicitationItem = Base & {
   schema: JsonValue;
   url: string | null;
   error: string | null;
-  /** What Always allow would keep accepting in the chat; null when it is not offered. */
+  /** What Always allow would keep accepting; null when it is not offered. */
   rule: string | null;
+  /** Where it would beyond the chat, if anywhere. */
+  keptIn?: RuleKeptIn;
   state: RequestState;
   outcome: string | null;
   /** Accepted with Always allow, or by the rule the chat already kept. */
@@ -585,7 +587,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
       return push(view, {
         kind: "elicitation", key: key("elicitation"), ts, depth: 0,
         requestId: event.request_id, serverName: event.server_name, message: event.message,
-        schema: event.schema, url: event.url, error: event.error, rule: event.rule ?? null, state: "open", outcome: null, rules: null,
+        schema: event.schema, url: event.url, error: event.error, rule: event.rule ?? null, keptIn: event.kept_in, state: "open", outcome: null, rules: null,
       });
 
     case "permission_request": {
@@ -1013,6 +1015,7 @@ export function isWorkspaceFolder(folder: string, workspace: string | null): boo
 
 /** Where a rule holds: the chat it was given in, or beyond. */
 export type RulePlace = "chat" | RuleKeptIn;
+export const RULE_HOLDS: Record<RulePlace, string> = { chat: "in this chat", workspace: "in this workspace", everywhere: "in every workspace" };
 
 /** Rules by where each holds, in the agent's order. */
 export function rulesByPlace<Rule extends Pick<AlwaysRule, "kept_in">>(rules: Rule[]): Array<[place: RulePlace, rules: Rule[]]> {
@@ -1025,8 +1028,17 @@ export function rulesByPlace<Rule extends Pick<AlwaysRule, "kept_in">>(rules: Ru
 }
 
 /** The rules a request was allowed with, as it offered them: another request's holds in the chat, as far as this one tells. */
-export function rulesGiven(item: Pick<PermissionItem, "rules" | "always">): Array<Pick<AlwaysRule, "rule" | "kept_in">> {
+export function rulesGiven(item: Pick<PermissionItem, "rules" | "always">): Array<Pick<AlwaysRule, "rule"> & Partial<AlwaysRule>> {
   return (item.rules ?? []).map((text) => item.always?.find(({ rule }) => rule === text) ?? { rule: text });
+}
+
+/**
+ * One of them, as the card shows it. A tool in the words it was offered in (`create_issue (linear)`):
+ * a connected one is kept as its connection's (`connection:linear:create_issue`), which the chat
+ * shows nowhere else.
+ */
+export function givenLabel({ rule, reach, of }: ReturnType<typeof rulesGiven>[number], workspace: string | null): string {
+  return reach === "tool" && of ? of : ruleLabel(rule, workspace);
 }
 
 /** Chauffeur's tool through which the agent proposes a repo for its workspace (story 48), whatever the agent. */

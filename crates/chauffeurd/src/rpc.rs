@@ -98,6 +98,15 @@ async fn answer_from(daemon: &Arc<Daemon>, access: Access, call: ClientCall) -> 
     // The history comes by pages, which the host sizes with the phone.
     let paged = matches!(call, ClientCall::EventsHistory(_));
     let mut value = match call {
+        ClientCall::ConnectionsList(_)
+        | ClientCall::ConnectionsConnect(_)
+        | ClientCall::ConnectionsSetLevel(_)
+        | ClientCall::ConnectionsDisconnect(_)
+        | ClientCall::ConnectionsCancel(_) => {
+            return Err(Error::Refused(
+                "Manage connections on your computer.".into(),
+            ));
+        }
         ClientCall::ReviewsDecide(params) => {
             let info = Box::pin(crate::reviews::decide(
                 daemon,
@@ -1269,6 +1278,11 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             });
             to_value(params)
         }
+        ClientCall::ConnectionsList(_)
+        | ClientCall::ConnectionsConnect(_)
+        | ClientCall::ConnectionsCancel(_)
+        | ClientCall::ConnectionsSetLevel(_)
+        | ClientCall::ConnectionsDisconnect(_) => answer(|| daemon.connections.handle(call)).await,
         ClientCall::SlackStatus(_) => answer(|| daemon.slack.status()).await,
         ClientCall::SlackLogin(_) => answer(|| daemon.slack.login()).await,
         ClientCall::SlackPoll(_) => answer(|| daemon.slack.poll()).await,

@@ -53,6 +53,15 @@ function formatDetail(detail: unknown): string {
   }
 }
 
+/** `log`, with each line it writes passed through `clean` first. */
+export function cleanedLogger(log: Logger, clean: (line: string) => string): Logger {
+  const say =
+    (level: LogLevel) =>
+    (message: string, ...details: unknown[]) =>
+      log[level](clean([message, ...details.map(formatDetail)].join(" ")));
+  return { debug: say("debug"), info: say("info"), warn: say("warn"), error: say("error"), child: (scope) => cleanedLogger(log.child(scope), clean) };
+}
+
 /** A logger that drops everything, for tests. */
 export const silentLogger: Logger = {
   debug: () => {},

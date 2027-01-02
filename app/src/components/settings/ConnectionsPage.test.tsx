@@ -11,7 +11,7 @@ domTest("a key Linear refuses is said on its line and where it is given, and ano
   const { RpcCallError } = await import("@/lib/rpc");
   const refused = new RpcCallError("linear.viewer", { code: 401, message: "Linear refuses the API key" });
   const daemon = await settingsWindow(dom, { link: "connections", settings: appSettings({ linear: { ...linear, key_saved: true } }), answers: { "linear.viewer": refused } });
-  await dom.until(() => line("linear-key")?.textContent === "LinearLinear refuses your key.Change the key");
+  await dom.until(() => line("linear-key")?.textContent === "Linear ticketsLinear refuses your key.Change the key");
   await dom.click('button[data-testid="linear-key"]');
   const status = () => document.querySelector('[data-testid="settings-content"] [role="status"]')?.textContent ?? "";
   await dom.until(() => status().startsWith("Linear refuses this key"));
@@ -22,17 +22,17 @@ domTest("a key Linear refuses is said on its line and where it is given, and ano
   await dom.until(() => status() === "It works: you are Nadia.");
   expect(daemon.changes).toEqual([{ linear: { api_key: "lin_api_new" } }]);
   await dom.click('[data-testid="settings-back"]');
-  await dom.until(() => line("linear-key")?.textContent === "LinearConnected as Nadia.Manage");
+  await dom.until(() => line("linear-key")?.textContent === "Linear ticketsConnected as Nadia.Manage");
 });
 
 domTest("without a key Linear is not asked, and its not answering is no refusal", file, async (dom) => {
   const { client } = await import("@/state/app");
   await settingsWindow(dom, { link: "connections" });
-  expect(line("linear-key")?.textContent).toBe("LinearPick a ticket when you create a workspace.Add a key");
+  expect(line("linear-key")?.textContent).toBe("Linear ticketsPick a ticket when you create a workspace.Add a key");
   expect(client.call).not.toHaveBeenCalledWith("linear.viewer", {});
   await settingsWindow(dom, { link: "connections", settings: appSettings({ linear: { ...linear, key_saved: true } }), answers: { "linear.viewer": new Error("Linear: timed out") } });
   expect(client.call).toHaveBeenCalledWith("linear.viewer", {});
-  expect(line("linear-key")?.textContent).toBe("LinearLinear does not answer.Manage");
+  expect(line("linear-key")?.textContent).toBe("Linear ticketsLinear does not answer.Manage");
 });
 
 const phone = { enabled: true, relay: "", managed: false, key_saved: true, phase: "ready", error: null, connected_devices: 0, paired_devices: 0 };
@@ -44,19 +44,19 @@ domTest("the page opens on what it last knew, and says that it checks the first 
   const opens = (answers: Record<string, unknown>) => settingsWindow(dom, { link: "connections", settings, answers });
   // What a line is for would read as if nothing were connected.
   await opens({ "linear.viewer": never, "slack.status": never });
-  expect(line("linear-key")?.textContent).toBe("LinearChecking…Manage");
+  expect(line("linear-key")?.textContent).toBe("Linear ticketsChecking…Manage");
   expect(line("slack-settings")?.textContent).toBe("SlackChecking…Open");
   const justin = { identity: { name: "Justin", user_id: "U1" }, pending: false };
   await opens({ "linear.viewer": { id: "u", name: "Nadia" }, "slack.status": justin });
   await dom.until(() => line("slack-settings")?.textContent === "SlackConnected as Justin.Manage");
-  expect(line("linear-key")?.textContent).toBe("LinearConnected as Nadia.Manage");
+  expect(line("linear-key")?.textContent).toBe("Linear ticketsConnected as Nadia.Manage");
   // Opened again while they are asked: the last answers, at once.
   await opens({ "linear.viewer": never, "slack.status": never });
-  expect(line("linear-key")?.textContent).toBe("LinearConnected as Nadia.Manage");
+  expect(line("linear-key")?.textContent).toBe("Linear ticketsConnected as Nadia.Manage");
   expect(line("slack-settings")?.textContent).toBe("SlackConnected as Justin.Manage");
   // One that no longer answers is not said to be connected.
   await opens({ "linear.viewer": new Error("timed out"), "slack.status": never });
-  await dom.until(() => line("linear-key")?.textContent === "LinearLinear does not answer.Manage");
+  await dom.until(() => line("linear-key")?.textContent === "Linear ticketsLinear does not answer.Manage");
   expect(useApp.getState().slackSignedOut).toBe(false);
 });
 
@@ -95,7 +95,7 @@ domTest("the answer about a key that was replaced meanwhile is left out", file, 
   daemon.answers["linear.viewer"] = never;
   await dom.click('[data-testid="settings-back"]');
   await dom.until(() => line("linear-key") !== null);
-  expect(line("linear-key")?.textContent).toBe("LinearConnected as Nadia.Manage");
+  expect(line("linear-key")?.textContent).toBe("Linear ticketsConnected as Nadia.Manage");
 });
 
 domTest("a key replaced once the user is back on the page takes the place of the one asked about", file, async (dom) => {
@@ -117,12 +117,12 @@ domTest("a key replaced once the user is back on the page takes the place of the
   await dom.fill('[data-testid="linear-key-field"]', "lin_api_new");
   await dom.click('[data-testid="settings-content"] button[type="submit"]');
   await dom.click('[data-testid="settings-back"]');
-  await dom.until(() => line("linear-key")?.textContent === "LinearChecking…Manage");
+  await dom.until(() => line("linear-key")?.textContent === "Linear ticketsChecking…Manage");
   daemon.answers["linear.viewer"] = { id: "u", name: "Nadia" };
   await act(async () => saves());
-  await dom.until(() => line("linear-key")?.textContent === "LinearConnected as Nadia.Manage");
+  await dom.until(() => line("linear-key")?.textContent === "Linear ticketsConnected as Nadia.Manage");
   await act(async () => late({ id: "o", name: "Omar" }));
-  expect(line("linear-key")?.textContent).toBe("LinearConnected as Nadia.Manage");
+  expect(line("linear-key")?.textContent).toBe("Linear ticketsConnected as Nadia.Manage");
 });
 
 domTest("mobile access turned off in its settings is off on the way back", file, async (dom) => {

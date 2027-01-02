@@ -67,11 +67,11 @@ export function claudePlaywright(context: ClaudeConfigContext): ClaudePlaywright
   return { servers: [...servers], plugins };
 }
 
-function field(node: unknown, key: string): unknown {
+export function field(node: unknown, key: string): unknown {
   return node && typeof node === "object" && Object.hasOwn(node, key) ? (node as Record<string, unknown>)[key] : undefined;
 }
 
-function readJson(path: string): unknown {
+export function readJson(path: string): unknown {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
   } catch {
@@ -115,7 +115,7 @@ export function vibePlaywrightEnv(context: ClaudeConfigContext & { readToml?: (p
   return { VIBE_MCP_SERVERS: JSON.stringify([...kept, ...servers.values()]) };
 }
 
-function readToml(path: string): unknown {
+export function readToml(path: string): unknown {
   try {
     return Bun.TOML.parse(readFileSync(path, "utf8"));
   } catch {

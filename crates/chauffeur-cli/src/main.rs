@@ -731,7 +731,7 @@ enum DaemonAction {
 
 #[derive(Subcommand)]
 enum LinearAction {
-    /// Save a personal Linear API key, as Settings (⌘,) does (prompted, never on the command line).
+    /// Save a personal Linear API key, as Settings › Connections › Linear tickets does (prompted, never on the command line).
     Login,
     /// Search issues; without a query, your open issues.
     Search { query: Vec<String> },

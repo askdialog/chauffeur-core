@@ -23,7 +23,7 @@ import type { JsonValue } from "../../protocol.ts";
 import type { CodexConfigLayer, CodexConfigRead } from "../mcp-env.ts";
 import type { AppServer } from "./app-server.ts";
 
-type Table = { [key: string]: JsonValue };
+export type Table = { [key: string]: JsonValue };
 
 /**
  * Keys of a repo's layer not handed to the thread. The thread's config is a layer of session flags,
@@ -195,7 +195,7 @@ function overlay(target: Table, source: Table): void {
   }
 }
 
-function isTable(value: JsonValue | undefined): value is Table {
+export function isTable(value: JsonValue | undefined): value is Table {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 

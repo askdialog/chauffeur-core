@@ -26,6 +26,7 @@ import {
   type ProposedChange,
   type RequestResponse,
   type RunOutcome,
+  type SessionConnection,
   type SessionStartParams,
   type SessionStartResult,
   type SlashCommand,
@@ -42,7 +43,8 @@ import {
 } from "./protocol.ts";
 import { DeltaCoalescer } from "./delta-coalescer.ts";
 import { RpcError } from "./rpc/peer.ts";
-import type { Logger } from "./log.ts";
+import { withoutTokens } from "./agents/connections.ts";
+import { cleanedLogger, type Logger } from "./log.ts";
 import type { BrowserHost } from "./browser/client.ts";
 import type { HostPlace } from "./browser/host.ts";
 
@@ -243,7 +245,8 @@ export class SessionManager {
     }
     let session: AgentSession | undefined;
     const browser = params.browser && { ...params.browser, files: params.design_dir };
-    const host = this.hostFor(chatId, () => session, browser);
+    const connections = params.connections ?? [];
+    const host = this.hostFor(chatId, () => session, browser, connections);
     session = agent.createSession(params, host);
     if (launch) { launch.session = session; launch.stopped = false; }
     this.sessions.set(chatId, session);
@@ -255,7 +258,9 @@ export class SessionManager {
       } catch (cleanup) {
         this.log.error(`failed start retained for stop reconciliation: ${String(cleanup)}`);
       }
-      throw error;
+      if (connections.length === 0) throw error;
+      const { code, message, data } = RpcError.from(error);
+      throw new RpcError(code, withoutTokens(message, connections), data);
     }
   }
 
@@ -356,8 +361,10 @@ export class SessionManager {
     return [...this.launches].filter(([, launch]) => launch.chat === chat && launch.stopped).map(([id]) => id);
   }
 
-  private hostFor(chatId: string, owner: () => AgentSession | undefined, given: HostPlace | undefined): SessionHost {
+  private hostFor(chatId: string, owner: () => AgentSession | undefined, given: HostPlace | undefined, connections: SessionConnection[]): SessionHost {
     const browser = this.browser;
+    const log = this.log.child(chatId);
+    const connected = connections.length > 0;
     // A call to the daemon finds the chat's text up to date, as it would without coalescing.
     const daemon = (): DaemonLink => {
       this.events.flush(chatId);
@@ -365,8 +372,9 @@ export class SessionManager {
     };
     return {
       chatId,
-      log: this.log.child(chatId),
-      emit: (event) => this.events.push(chatId, event),
+      // The tokens of its connections are the session's alone: nothing it says carries one out.
+      log: connected ? cleanedLogger(log, (line) => withoutTokens(line, connections)) : log,
+      emit: (event) => this.events.push(chatId, connected ? withoutTokens(event, connections) : event),
       createWorktree: (name) => daemon().createWorktree(chatId, name),
       removeWorktree: (path) => daemon().removeWorktree(chatId, path),
       observeWorktree: (path) => daemon().observeWorktree(chatId, path),

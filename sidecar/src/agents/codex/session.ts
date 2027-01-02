@@ -45,7 +45,8 @@ import { FAST_SERVICE_TIER, readCodexModels } from "./models.ts";
 import { CODEX_TOOLS, CodexEventMapper, shellScript } from "./events.ts";
 import type { HookSetup } from "./hook.ts";
 import { readSessionMeta } from "./history.ts";
-import { mergeRepoLayers, readRepoLayers, type RepoLayer, threadOverrides, withRepoLayers } from "./repo-config.ts";
+import { mergeRepoLayers, readRepoLayers, type RepoLayer, type Table, threadOverrides, withRepoLayers } from "./repo-config.ts";
+import { type CodexConnections, codexConnections, pluginServers } from "./connections.ts";
 import { DELEGATE } from "../delegate-tool.ts";
 import { proposesRunCommands } from "../run-command-tool.ts";
 import { endLeaving, type TurnEnded } from "../turn-end.ts";
@@ -123,6 +124,8 @@ export class CodexSession implements AgentSession {
   private readonly requests: PendingRequests;
   /** The rules the user allowed always in this chat (see always.ts). */
   private readonly always: CodexAlwaysAllowed;
+  /** The tools Chauffeur connected, as the thread has them. */
+  private connected: CodexConnections = { config: {}, named: new Map() };
   /** App-server request id → the request id the daemon answers. */
   private readonly serverRequests = new Map<RpcId, string>();
   /**
@@ -424,7 +427,10 @@ export class CodexSession implements AgentSession {
     this.state = "ended";
   }
 
-  /** The thread's MCP servers as Codex reports them. */
+  /**
+   * The thread's MCP servers as Codex reports them, but the tools Chauffeur connected: those are
+   * mended in its settings, never by a login of the agent's.
+   */
   private async readMcp(): Promise<McpServer[]> {
     const server = this.server;
     if (!server || !this.threadId) return [];
@@ -432,7 +438,7 @@ export class CodexSession implements AgentSession {
     let cursor: string | null = null;
     do {
       const page: { data: McpServerStatus[]; nextCursor: string | null } = await server.request("mcpServerStatus/list", { threadId: this.threadId, detail: "toolsAndAuthOnly", cursor });
-      statuses.push(...page.data);
+      statuses.push(...page.data.filter(({ name }) => !this.connected.named.has(name)));
       cursor = page.nextCursor;
     } while (cursor);
     const unknown = statuses.filter((status) => !status.pluginId && isBrokenStatus(codexStatus(status)) && !this.declarations.has(status.name));
@@ -547,6 +553,7 @@ export class CodexSession implements AgentSession {
     const browser = !!this.params.browser && !design;
     const browsing = browser && (!resumed || hasBrowserTools(resumedTools));
     const playwrightOff = browsing ? await this.playwrightOff(server, repoConfig) : {};
+    if (this.params.connections?.length) this.connected = await this.connections(server);
     if (network || design) this.modeChanged = true;
     const common = {
       cwd: this.params.cwd,
@@ -558,6 +565,7 @@ export class CodexSession implements AgentSession {
           ...threadConfig(design ? [] : this.params.additional_directories, trust, exploration, socket, this.params.gitlab_host),
           ...(design ? designThreadConfig(design, !!this.params.browser) : {}),
           ...playwrightOff,
+          ...this.connected.config,
         }),
         project_doc_max_bytes: docMaxBytes,
         // Codex has no metadata for a local model: it would assume a hosted model's window.
@@ -617,6 +625,22 @@ export class CodexSession implements AgentSession {
     }
     // Codex splits an override's key on its dots: a server whose name has one is left as it is.
     return Object.fromEntries([...names].filter((name) => !name.includes(".")).map((name) => [`mcp_servers.${name}.enabled`, false]));
+  }
+
+  /** What the thread is told of the tools connected once for every agent: none of them when what the user has is not known. */
+  private async connections(server: AppServer): Promise<CodexConnections> {
+    const plugins = pluginServers(this.agentEnv);
+    try {
+      const read = (await server.request("config/read", { includeLayers: false, cwd: this.params.cwd })) as CodexConfigRead;
+      const config = withRepoLayers(read, this.repoLayers).config as Table;
+      // Unlike `account/read`, it waits on no network.
+      const account = plugins.some(({ app }) => app) ? await server.request("getAuthStatus", { includeToken: false, refreshToken: false }) : undefined;
+      const hooks = account?.authMethod?.startsWith("chatgpt") ? JSON.stringify(await server.request("hooks/list", { cwds: [this.params.cwd] })) : undefined;
+      return codexConnections(this.params, { config, plugins, hooks }, this.host.log);
+    } catch (error) {
+      this.host.log.warn(`the thread goes without the tools connected in Chauffeur: ${errorMessage(error)}`);
+      return this.connected;
+    }
   }
 
   /**
@@ -1150,10 +1174,16 @@ export class CodexSession implements AgentSession {
         }
       }
       case "mcpServer/elicitation/request":
-        return askMcpElicitation(message.params, this.requests, this.always, (requestId) => {
-          if (requestId) this.serverRequests.set(message.id, requestId);
-          else this.serverRequests.delete(message.id);
-        });
+        return askMcpElicitation(
+          message.params,
+          this.requests,
+          this.always,
+          (requestId) => {
+            if (requestId) this.serverRequests.set(message.id, requestId);
+            else this.serverRequests.delete(message.id);
+          },
+          this.connected.named.get(message.params.serverName),
+        );
       default:
         this.host.log.warn(`unhandled Codex request ${message.method}`);
         throw new RpcError(ErrorCode.METHOD_NOT_FOUND, `Chauffeur does not handle ${message.method}`);

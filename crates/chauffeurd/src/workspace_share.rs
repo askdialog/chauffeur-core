@@ -1536,6 +1536,7 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
             message,
             error,
             rule,
+            kept_in,
             ..
         } => ChatEvent::McpElicitation {
             request_id,
@@ -1545,6 +1546,7 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
             url: None,
             error,
             rule,
+            kept_in,
         },
         ChatEvent::RequestResolved {
             request_id,

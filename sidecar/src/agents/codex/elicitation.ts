@@ -2,10 +2,11 @@ import Ajv from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import type { ValidateFunction } from "ajv";
-import { ErrorCode, type JsonValue, type RequestResponse } from "../../protocol.ts";
+import { ErrorCode, type JsonValue, type RequestResponse, type SessionConnection } from "../../protocol.ts";
 import { RpcError } from "../../rpc/peer.ts";
 import { type PendingRequests } from "../pending.ts";
 import type { CodexAlwaysAllowed } from "./always.ts";
+import { questionRule } from "./connections.ts";
 import type { McpServerElicitationRequestParams } from "./generated/v2/McpServerElicitationRequestParams.ts";
 import type { McpServerElicitationRequestResponse } from "./generated/v2/McpServerElicitationRequestResponse.ts";
 
@@ -41,13 +42,15 @@ function safeUrl(value: string): boolean {
 /**
  * Puts an MCP confirmation to the user. One with nothing to fill in can be accepted always: the
  * chat keeps its server and message as a rule and accepts it itself when it comes again (see
- * always.ts); any other is answered each time.
+ * always.ts), and the daemon one of a tool Chauffeur connected (`connection`) for each of Codex's
+ * chats; any other is answered each time.
  */
 export async function askMcpElicitation(
   params: McpServerElicitationRequestParams,
   requests: PendingRequests,
   always: CodexAlwaysAllowed,
   track: (requestId: string | null) => void,
+  connection?: SessionConnection,
 ): Promise<McpServerElicitationRequestResponse> {
   // Codex optional fields become omitted fields in Chauffeur’s JSON wire type.
   const schema: JsonValue = params.mode === "url" ? null : JSON.parse(JSON.stringify(params.requestedSchema));
@@ -61,14 +64,16 @@ export async function askMcpElicitation(
     unsupported = `Cannot accept ${params.serverName}'s confirmation: ${error instanceof Error ? error.message : "unsupported form"}. Decline or cancel it.`;
   }
   const blank = !unsupported && validate !== undefined && emptyForm(schema) && validate({});
-  const rules = blank ? [`${params.serverName}: ${params.message}`] : [];
-  if (always.covers(rules)) return { action: "accept", content: {}, _meta: null };
+  const own = `${params.serverName}: ${params.message}`;
+  const rules = blank ? [connection ? questionRule(connection, params.message) : own] : [];
+  // What they always allow of their own server holds for the one in its place.
+  if (always.covers(rules) || (blank && always.covers([own]))) return { action: "accept", content: {}, _meta: null };
   try {
     const outcome = await requests.ask("elicitation", (requestId) => {
       track(requestId);
       return {
         type: "mcp_elicitation", request_id: requestId, server_name: params.serverName, message: params.message, schema, url, error: unsupported,
-        ...(rules[0] ? { rule: rules[0] } : {}),
+        ...(rules[0] ? { rule: rules[0], ...(connection ? { kept_in: "everywhere" } : {}) } : {}),
       };
     }, {
       subject: { toolName: params.serverName, input: {}, rules },

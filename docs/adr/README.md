@@ -179,7 +179,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [GitHub by default, a self-hosted GitLab when the installation is set to it](gitlab-as-the-forge.md) | 2026-11-18 | accepted |
 | [Mistral Vibe is a third agent, driven through ACP, on the user's Mistral plan](mistral-vibe-third-agent.md) | 2026-11-18 | accepted |
 | [A Mistral Vibe conversation coming back replaces the copy it left](vibe-sessions-replaced-on-return.md) | 2026-11-18 | accepted |
-| [Add connectors from the composer](add-connectors-from-the-composer.md) | 2026-11-19 | accepted |
+| [Add connectors from the composer](add-connectors-from-the-composer.md) | 2026-11-19 | superseded by [Connect a tool once for every agent](one-connection-per-tool.md) |
 | [Load the selected Codex model before the first turn](codex-first-turn-model-catalog.md) | 2026-11-19 | accepted |
 | [Pilot GitHub's merge queue on Core](core-merge-queue-pilot.md) | 2026-11-19 | accepted |
 | [An exploration's agent reads the network, the same for every agent](exploration-reads-the-network.md) | 2026-11-19 | accepted |
@@ -277,4 +277,5 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Show the words while the user is dictating](dictation-preview.md) | 2027-01-01 | accepted |
 | [Dictation is offered where one writes, and from the first launch](dictation-where-one-writes.md) | 2027-01-01 | accepted |
 | [The phone is quiet while the Mac is used](the-phone-is-quiet-while-the-mac-is-used.md) | 2027-01-01 | accepted |
+| [Connect a tool once for every agent](one-connection-per-tool.md) | 2027-01-02 | accepted, supersedes [Add connectors from the composer](add-connectors-from-the-composer.md) |
 | [A publication appears in chat without waking the agent](release-publication-in-chat.md) | 2027-01-02 | accepted, complements [Agents told of releases](agents-told-of-releases.md) |

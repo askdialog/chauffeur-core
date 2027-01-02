@@ -1039,6 +1039,7 @@ fn raw_event(envelope: &EventEnvelope, chat_hint: &str) -> Option<String> {
             | RegistryEvent::ReviewsChanged
             | RegistryEvent::RemoteTrustChanged { .. }
             | RegistryEvent::WorkerStopChanged
+            | RegistryEvent::Connections { .. }
             | RegistryEvent::MemoryPressure { .. }
             | RegistryEvent::TransferEnded { .. }
             | RegistryEvent::WorkspaceRemoved { .. }
@@ -1167,6 +1168,7 @@ fn chat_event(event: &ChatEvent, chat_hint: &str) -> Option<String> {
             url,
             error,
             rule,
+            ..
         } => {
             let details = if let Some(error) = error {
                 format!("\n  {error}")
@@ -1996,6 +1998,7 @@ mod tests {
             url: Some("https://example.com/confirm".into()),
             error: None,
             rule: None,
+            kept_in: None,
         };
         let line = chat_event(&event, "chat-1").expect("MCP confirmations are rendered");
         assert!(line.contains("elicitation accept|decline|cancel"));
@@ -2013,6 +2016,7 @@ mod tests {
             url: None,
             error: None,
             rule: Some("cua_repl: Allow Computer Use to use \"Google Chrome\"?".into()),
+            kept_in: None,
         };
         let line = chat_event(&event, "chat-1").expect("MCP confirmations are rendered");
         assert!(line.ends_with("elicitation accept|decline|cancel --content '{}' [--always]"));

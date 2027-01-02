@@ -174,7 +174,7 @@ domTest("Essentials puts first what waits for the user, each with the way to set
   expect(content?.textContent).toContain("Codex is connected.");
   expect(content?.textContent).toContain("Each workspace starts with shop-web and shop-api.");
   await click('[data-line="need-linear"] button');
-  expect(document.querySelector('[data-testid="settings-content"] h2')?.textContent).toBe("Linear");
+  expect(document.querySelector('[data-testid="settings-content"] h2')?.textContent).toBe("Linear tickets");
   await until(() => !!content?.isConnected || !!document.querySelector('[data-testid="linear-key-replace"]'));
   expect(document.querySelector('[data-testid="linear-key-replace"]')).not.toBeNull();
 });

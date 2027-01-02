@@ -244,6 +244,7 @@ impl ChatManager {
                     && d.workspaces.row(&params.workspace)?.id == from.workspace_id =>
             {
                 let delegation = Delegation {
+                    review: false,
                     chat: from.id,
                     tool_use: None,
                 };

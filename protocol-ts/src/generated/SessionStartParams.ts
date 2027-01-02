@@ -4,6 +4,7 @@ import type { AgentKind } from "./AgentKind";
 import type { Attachment } from "./Attachment";
 import type { AutomationGuard } from "./AutomationGuard";
 import type { PermissionMode } from "./PermissionMode";
+import type { SessionConnection } from "./SessionConnection";
 import type { SourceClone } from "./SourceClone";
 import type { UnattendedGuard } from "./UnattendedGuard";
 
@@ -73,6 +74,10 @@ local_allow?: Array<string>,
  */
 source_clones?: Array<SourceClone>, 
 /**
+ * The tools connected once for every agent, none for a local model nor on a worker.
+ */
+connections?: Array<SessionConnection>, 
+/**
  * The workspace's board (`.chauffeur/board.json`), given to every chat that keeps it, all but
  * design chats: the agent's own file tools never write it, its board tools do.
  */
@@ -132,7 +137,8 @@ browser?: AgentBrowser,
 delegate?: boolean, 
 /**
  * The rules the user allowed always earlier in this chat (`request_resolved.rules`), kept
- * over a new agent session (an idle one closed, a restart).
+ * over a new agent session (an idle one closed, a restart), and those of its connections, in
+ * any chat of the agent.
  */
 always_allow?: Array<string>, 
 /**

@@ -44,6 +44,7 @@ pub mod cloud_workspace_snapshot;
 pub mod codex_cli;
 pub mod comments;
 pub mod conductor;
+mod connections;
 pub mod daily_review;
 pub mod debug_mode;
 pub mod deck;
@@ -185,6 +186,7 @@ pub struct Daemon {
     pub store: store::Store,
     pub remote: remote::RemoteTrust,
     pub mobile: mobile::MobileHost,
+    pub(crate) connections: Arc<connections::Hub>,
     pub slack: slack::Slack,
     pub cloud_vault: cloud_vault::CloudVaultHeads,
     pub cloud_vault_keys: cloud_vault_keys::CloudVaultKeys,
@@ -272,6 +274,10 @@ impl Daemon {
             error_reports::compiled_dsn(),
         ));
         let uploads = uploads::Uploads::open(&paths.home)?;
+        let connection_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .build()?;
         let daemon = Arc::new_cyclic(|weak| Daemon {
             uploads,
             extensions: extensions::Extensions::new(
@@ -281,6 +287,13 @@ impl Daemon {
                 store.clone(),
             ),
             remote: remote::RemoteTrust::new(store.clone()),
+            connections: connections::Hub::new(
+                weak.clone(),
+                &paths,
+                settings.get().connections.preview,
+                shutdown.clone(),
+                connection_client,
+            ),
             slack: slack::Slack::new(secrets::Secrets::for_paths(&paths), settings.clone()),
             mobile: mobile::MobileHost::new(secrets::Secrets::for_paths(&paths), settings.clone()),
             cloud_vault: cloud_vault::CloudVaultHeads::new(&paths.home),

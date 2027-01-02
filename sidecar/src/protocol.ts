@@ -67,6 +67,7 @@ export type {
   RpcError as RpcErrorObject,
   RunOutcome,
   SessionConfigureParams,
+  SessionConnection,
   SessionEventParams,
   SessionParams,
   SessionRespondParams,

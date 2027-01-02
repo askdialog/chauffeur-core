@@ -3748,6 +3748,7 @@ fn origin_str(origin: WorktreeOrigin) -> &'static str {
 /// Which events a subscriber wants.
 #[derive(Clone, Debug, Default)]
 pub struct EventFilter {
+    pub connections: bool,
     pub all: bool,
     pub registry: bool,
     /// The `office` scope (live only: it is never stored).

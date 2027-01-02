@@ -88,13 +88,17 @@ test("nine pages, each setting on one of them, said in one short sentence", () =
 test("everyday words find a setting as well as its technical ones, the one they name first", () => {
   const asked: [query: string, first: SettingId | null][] = [
     ["memory", "memory-guard-percent"], ["ram", "idle-minutes"], ["battery", "keep-awake-min-battery"], ["lid", "keep-awake-min-battery"], ["startup", "start-at-login"],
-    ["start automatically", "start-at-login"], ["iphone", "mobile-settings"], ["tickets", "linear-start-tickets"], ["dark", "terminal-theme"],
+    ["start automatically", "start-at-login"], ["iphone", "mobile-settings"], ["tickets", "linear-key"], ["dark", "terminal-theme"],
     ["how do I turn off the sound", "sound-choice"], ["notifications", "notify-banners"], ["Keyboard", "shortcuts-list"], ["offline", "local-models"],
     ["code", "clone-roots"], ["codex", "codex-auto-update"], ["claude.md", "instruction-new"], ["snippets", "prompt-new"], ["embeddinggemma", "search-embedding-model"], ["pmset", null],
     ["find words history", "search-semantic"], ["embedding", "search-embedding-model"], ["search model", "search-embedding-model"],
     ["  TERMINAL font ", "font-terminal"], ["reasoning effort", "chat-default"], ["wake", "daily-review"], ["plugins", "extensions"],
   ];
   for (const [query, first] of asked) expect<unknown>({ query, first: found(query)[0] ?? null }).toEqual({ query, first });
+  // Linear is there for its tickets and for the agents, by two names.
+  expect(found("linear", now({}, { tools: true })).map((id) => [id, settingOf(id).title])).toEqual([
+    ["linear-key", "Linear tickets"], ["agent-tools", "Tools for your agents"], ["linear-start-tickets", "Move tickets along"],
+  ]);
   expect(found("   ")).toEqual([]);
   expect(found("font sound")).toEqual([]);
   // A page's name lists all it holds, after what speaks of it.

@@ -73,6 +73,7 @@ function SettingsWindow() {
   const { settings, error, refused, forget, busy, read, update } = useDaemonSettings();
   const asked = useApp((s) => s.settingsSection);
   const member = useApp((s) => s.identity?.member ?? false);
+  const tools = useApp((s) => s.agentTools.length > 0);
   const desktop = useDesktopNotifications();
   const [led, setShown] = useState<Shown>(() => leadTo(placeOf(asked)));
   const [query, setQuery] = useState("");
@@ -91,7 +92,7 @@ function SettingsWindow() {
     useApp.setState({ settingsSection: null });
   }, [asked]);
 
-  const now: Now | null = settings && { settings, desktop, member };
+  const now: Now | null = settings && { settings, desktop, member, tools };
   const here = now ? settingsHere(now) : [];
   const shown = now && led.panel && !here.some(({ id }) => id === led.panel) ? ACCOUNT : led;
   const changed = now ? here.filter((setting) => isModified(setting, now)) : [];
@@ -236,11 +237,13 @@ const settingLines = (settings: readonly Setting[]) => settings.map(({ id }) => 
 function Page({ id, advanced, onFold }: { id: PageId; advanced: boolean; onFold: (open: boolean) => void }) {
   const { now } = useSettings();
   const settings = settingsHere(now).filter((setting) => setting.page === id);
+  const shown = settings.filter((setting) => !setting.advanced);
   const more = settings.filter((setting) => setting.advanced);
   const modified = more.filter((setting) => isModified(setting, now)).length;
   return (
     <>
-      <Lines>{settingLines(settings.filter((setting) => !setting.advanced))}</Lines>
+      <Lines>{settingLines(shown.filter((setting) => !setting.list))}</Lines>
+      {settingLines(shown.filter((setting) => setting.list))}
       {more.length > 0 && (
         <button type="button" aria-expanded={advanced} onClick={() => onFold(!advanced)} data-testid="settings-advanced"
           className="mt-2 mb-1.5 flex h-8 items-center gap-1.5 rounded-md pr-2 font-medium text-fg">

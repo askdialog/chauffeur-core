@@ -278,6 +278,7 @@ impl Sender {
 
 /// A delegated chat's parent (story 49): the chat whose agent started it, and its tool call.
 struct Delegation {
+    review: bool,
     chat: String,
     tool_use: Option<String>,
 }
@@ -694,7 +695,7 @@ impl ChatManager {
                 error: None,
             }),
             parent_tool_use: parent.as_ref().and_then(|p| p.tool_use.clone()),
-            parent_chat: parent.map(|p| p.chat),
+            parent_chat: parent.as_ref().map(|p| p.chat.clone()),
             forked_from_agent: None,
             brand: None,
             last_turn_error: None,
@@ -711,6 +712,9 @@ impl ChatManager {
         } else {
             &[WorkspaceState::Ready]
         };
+        if parent.is_some_and(|p| p.review) {
+            d.connections.mark_review(&d.store, &chat.id)?;
+        }
         if !d.store.insert_chat_while(&chat, open)? {
             // Its creation failed since the workspace was read, and took it away; or its restore.
             let now = d.workspaces.row(&workspace.id)?;
@@ -1118,7 +1122,7 @@ impl ChatManager {
             sent = given.is_ok();
             // The session died since: start it again.
             if !sent {
-                self.live.lock().unwrap().remove(&chat.id);
+                self.remove_session(&chat.id);
             }
         }
         if !sent {
@@ -1318,10 +1322,15 @@ impl ChatManager {
         self.live.lock().unwrap().contains(id)
     }
 
+    fn remove_session(&self, id: &str) {
+        self.d().connections.close(id);
+        self.live.lock().unwrap().remove(id);
+    }
+
     /// The chat's session is over, with nothing else to say of it: clients that show its MCP
     /// servers hear that it has none to log in to any more.
     fn session_over(&self, id: &str) {
-        self.live.lock().unwrap().remove(id);
+        self.remove_session(id);
         self.servers_gone(id);
     }
 
@@ -1527,7 +1536,8 @@ impl ChatManager {
             AgentKind::Codex | AgentKind::Vibe => &[],
         };
         let automation = Box::pin(crate::proposals::guard(&d, chat)).await;
-        let params = SessionStartParams {
+        let mut params = SessionStartParams {
+            connections: Vec::new(),
             launch_id: None,
             chat_id: chat.id.clone(),
             workspace_id: workspace.id.clone(),
@@ -1620,10 +1630,12 @@ impl ChatManager {
         if let Some(message_id) = message_id {
             self.asked(chat, &message_id)?;
         }
+        Box::pin(d.connections.give(&d.store, &workspace.slug, &mut params)).await?;
         let started = self
             .sidecar
             .call(SidecarCall::SessionStart(Box::new(params)))
-            .await?;
+            .await
+            .inspect_err(|_| d.connections.close(&chat.id))?;
         self.record_memory_given(chat, &workspace_repos, started);
         self.live.lock().unwrap().insert(chat.id.clone());
         // The first turn's `turn_started` moves the status on; without a prompt the session simply
@@ -2253,7 +2265,7 @@ impl ChatManager {
                 if result["closed"].as_bool() != Some(true) {
                     return Err(Error::Conflict("this chat's agent is working: wait until it is idle before changing its provider".into()));
                 }
-                self.live.lock().unwrap().remove(&chat.id);
+                self.remove_session(&chat.id);
             }
             self.leave_session(&mut chat, previous)?;
             chat.status = ChatStatus::Idle;
@@ -2465,6 +2477,14 @@ impl ChatManager {
             ChatEvent::UserMessageDelivered { ref message_id }
             | ChatEvent::UserMessageWithdrawn { ref message_id } => {
                 self.settled(&chat.id, message_id)
+            }
+            ChatEvent::RequestResolved {
+                rules: Some(ref rules),
+                ..
+            } => {
+                if let Err(error) = d.connections.allow_always(&d.store, &chat, rules) {
+                    tracing::warn!(%error, chat = chat_id, "could not keep what is always allowed of a connected tool");
+                }
             }
             _ => {}
         }
@@ -3215,6 +3235,7 @@ impl ChatManager {
     /// for its next start to resume their turns.
     pub fn on_sidecar_exit(&self) {
         let d = self.d();
+        d.connections.clear();
         if d.shutdown.is_cancelled() {
             return;
         }
@@ -3783,7 +3804,7 @@ impl ChatManager {
                         chat_id: chat.id.clone(),
                     }))
                     .await;
-                self.live.lock().unwrap().remove(&chat.id);
+                self.remove_session(&chat.id);
             }
             self.withdraw_questions(&chat);
             self.in_turn.lock().unwrap().remove(&chat.id);
@@ -4217,7 +4238,7 @@ impl ChatManager {
                     tracing::warn!(%error, chat = %id, "could not stop a session to restart it");
                     continue;
                 }
-                self.live.lock().unwrap().remove(&id);
+                self.remove_session(&id);
                 chat
             };
             let started = async {
@@ -5146,7 +5167,7 @@ impl ChatManager {
 
     /// Drops what the daemon's memory held of a deleted chat.
     fn forget_chat(&self, chat_id: &str) {
-        self.live.lock().unwrap().remove(chat_id);
+        self.remove_session(chat_id);
         self.pending.lock().unwrap().remove(chat_id);
         self.start_locks.lock().unwrap().remove(chat_id);
         self.agent_locks.lock().unwrap().remove(chat_id);
@@ -5384,6 +5405,7 @@ impl ChatManager {
                         ..Default::default()
                     },
                     Some(Delegation {
+                        review: params.review == Some(true),
                         chat: parent.id.clone(),
                         tool_use: params.tool_use_id.filter(|id| !id.is_empty()),
                     }),
@@ -6784,7 +6806,8 @@ fn requests_since(store: &crate::store::Store, chat_id: &str, turn_end: i64) -> 
 }
 
 /// The rules the user allowed always in a chat, from its `request_resolved` events: a new agent
-/// session (an idle one closed, a restart) keeps not asking for them.
+/// session (an idle one closed, a restart) keeps not asking for them. Those of a connected tool are
+/// kept with its connection, until it is disconnected.
 fn always_allowed(store: &crate::store::Store, chat_id: &str) -> Vec<String> {
     let events = match store.last_events_of_type(chat_id, "request_resolved", 10_000) {
         Ok(events) => events,
@@ -6803,7 +6826,7 @@ fn always_allowed(store: &crate::store::Store, chat_id: &str) -> Vec<String> {
         } = envelope.event
         {
             for rule in found {
-                if !rules.contains(&rule) {
+                if !rules.contains(&rule) && !crate::connections::is_kept(&rule) {
                     rules.push(rule);
                 }
             }

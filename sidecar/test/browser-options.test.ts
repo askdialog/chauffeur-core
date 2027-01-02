@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createSdkMcpServer, type Settings } from "@anthropic-ai/claude-agent-sdk";
 import { buildClaudeOptions, JEV_PLUGIN } from "../src/agents/claude/options.ts";
 import { codexChauffeurTools, codexToolCall, hasBrowserTools } from "../src/agents/codex/repo-tools.ts";
@@ -55,6 +58,7 @@ describe("the user's own Playwright servers", () => {
     });
     expect(found.servers.sort()).toEqual(["playwright", "qa-browser", "repo-playwright"]);
     expect(found.plugins).toEqual(["playwright@claude-plugins-official"]);
+    expect(read).toEqual(["/home/me/.claude.json", "/w/.mcp.json", "/w/repo/.mcp.json", "/home/me/.claude/settings.json"]);
   });
 
   test("a Claude design chat's headless browser is the shared host's, and the user's Playwright stays", () => {
@@ -116,7 +120,8 @@ describe("Codex's browser tools", () => {
     expect(JSON.stringify(off.contentItems)).toContain("turned off");
   });
 
-  async function threadStart(params: Partial<SessionStartParams>) {
+  /** `servers`: the user's; `repo`: what a repo's own config says of servers. */
+  async function threadStart(params: Partial<SessionStartParams>, servers: object = { playwright: PLAYWRIGHT, linear: { url: "https://mcp.linear.app/mcp" } }, repo?: { dir: string; mcp_servers: object }) {
     let server: FakeAppServer | undefined;
     const session = new CodexSession(
       {
@@ -138,7 +143,8 @@ describe("Codex's browser tools", () => {
       {
         spawn: (options) => {
           server = new FakeAppServer(options);
-          server.config = { config: { mcp_servers: { playwright: PLAYWRIGHT, linear: { url: "https://mcp.linear.app/mcp" } } }, origins: {}, layers: [] };
+          server.config = { config: { mcp_servers: servers }, origins: {}, layers: [] };
+          if (repo) server.configByCwd = { [repo.dir]: { config: {}, origins: {}, layers: [{ name: { type: "project", dotCodexFolder: join(repo.dir, ".codex") }, config: { mcp_servers: repo.mcp_servers }, disabledReason: null }] } };
           return server;
         },
         resolveExecutable: () => "/usr/local/bin/codex",
@@ -180,6 +186,16 @@ describe("Codex's browser tools", () => {
     const off = await threadStart({});
     expect(Object.keys(off.config).filter((key) => key.startsWith("mcp_servers."))).toEqual([]);
     expect(hasBrowserTools(off.dynamicTools)).toBe(false);
+  });
+
+  test("a repo that gives the user's Playwright server other arguments does not bring it back", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "chauffeur-browser-"));
+    mkdirSync(join(dir, ".codex"));
+    writeFileSync(join(dir, ".codex", "config.toml"), "");
+    const mcp_servers = { browser: { args: ["-y", "@acme/browser"] }, pw: PLAYWRIGHT };
+    const { config } = await threadStart({ browser: BROWSER, additional_directories: [dir] }, { browser: PLAYWRIGHT }, { dir, mcp_servers });
+    rmSync(dir, { recursive: true });
+    expect([config["mcp_servers.browser.enabled"], config["mcp_servers.pw.enabled"]]).toEqual([false, false]);
   });
 });
 
