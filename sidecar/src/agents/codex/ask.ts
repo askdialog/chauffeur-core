@@ -6,6 +6,7 @@ import { ErrorCode, type AgentAskParams } from "../../protocol.ts";
 import type { Logger } from "../../log.ts";
 import { RpcError } from "../../rpc/peer.ts";
 import type { TurnError } from "./generated/v2/TurnError.ts";
+import { plainText } from "./directives.ts";
 import { probeCodex } from "./models.ts";
 import { threadModel } from "./options.ts";
 import type { CodexSessionDeps } from "./session.ts";
@@ -50,7 +51,7 @@ export async function codexAsk(deps: CodexSessionDeps, log: Logger, params: Agen
     timeoutMs: params.timeout_ms,
     notification: (message) => {
       if (message.method === "item/completed" && message.params.threadId === threadId && message.params.item.type === "agentMessage") {
-        text = message.params.item.text;
+        text = plainText(message.params.item.text) || text;
       }
       if (message.method !== "turn/completed" || message.params.threadId !== threadId) return;
       const turn = message.params.turn;
