@@ -927,7 +927,9 @@ trailing `.local`. The host reads it again on each request.
 
 The daemon supervises a bundled `chauffeur-mobile-host` process after the user
 turns on mobile access. It starts again with the daemon, restarts after a crash,
-and stops on disable or daemon shutdown. Closing the desktop window leaves it
+and stops on disable or daemon shutdown. Both personal and managed hosts exit
+when their daemon's input pipe closes, even after an abrupt daemon death, so
+the next host can bind the pairing port. Closing the desktop window leaves it
 running with the agents. No Bun, gcloud, workspace helper or login script is
 required on the installed Mac. The relay operator credential stays in the daemon's
 existing secret store (Mac Keychain); only enabled/origin are stored in SQLite.

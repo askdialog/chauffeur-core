@@ -15,12 +15,12 @@ if (!valid(initialCredential)) throw new Error("Invalid mobile host credential")
 process.env.RELAY_ORIGIN = config.relay;
 process.env.CHAUFFEUR_HOST_CONTROL_TOKEN = config.controlToken;
 setHostCredential(initialCredential);
-if (config.managed === true) {
-  void (async () => {
-    for await (const value of { [Symbol.asyncIterator]: () => lines }) {
-      setHostCredential(valid(value) ? value : undefined);
-    }
-    setHostCredential(undefined);
-  })();
-}
+// The daemon keeps this pipe open even when there are no credentials to renew.
+// EOF also covers abrupt daemon death, when it cannot stop us itself.
+void (async () => {
+  for await (const value of { [Symbol.asyncIterator]: () => lines }) {
+    if (config.managed === true) setHostCredential(valid(value) ? value : undefined);
+  }
+  process.exit(0);
+})();
 await import("./phone-test");

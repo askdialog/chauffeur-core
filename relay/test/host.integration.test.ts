@@ -40,8 +40,15 @@ integration("bundled host starts, restarts with daemon, disables, and never expo
   let client: Awaited<ReturnType<typeof connectDaemon>> | undefined;
   async function start() {
     processHandle = Bun.spawn([binary!], { env, stdout: "ignore", stderr: "ignore" });
-    for (let i=0;i<100;i++) { try { client = await connectDaemon(join(state,"chauffeurd.sock")); return; } catch { await Bun.sleep(50); } }
+    for (let i=0;i<200;i++) { try { client = await connectDaemon(join(state,"chauffeurd.sock")); return; } catch { await Bun.sleep(50); } }
     throw new Error("Isolated daemon did not start");
+  }
+  async function waitForPortRelease() {
+    for (let i = 0; i < 50; i++) {
+      try { await fetch(`http://127.0.0.1:${port}/`); } catch { return; }
+      await Bun.sleep(100);
+    }
+    throw new Error("The mobile host kept its pairing port");
   }
   async function waitFor(phase: string) {
     for (let i=0;i<100;i++) { const value = await client!.call("mobile.status", {}) as MobileHostStatus; if (value.phase===phase) return value; await Bun.sleep(100); }
@@ -95,14 +102,16 @@ integration("bundled host starts, restarts with daemon, disables, and never expo
     expect((await fetch(`${origin}/status`, { headers: await openPage() })).status).toBe(200);
     client!.close(); processHandle!.kill("SIGTERM"); await processHandle!.exited;
     await start(); await waitFor("ready");
+    client!.close(); processHandle!.kill("SIGKILL"); await processHandle!.exited;
+    await waitForPortRelease();
+    await start(); await waitFor("ready");
+    expect((await fetch(`${origin}/status`, { headers: await openPage() })).status).toBe(200);
     await client!.call("mobile.configure", { enabled: false, relay: `ws://127.0.0.1:${relay.server.port}` }); await waitFor("disabled");
-    let stopped = false;
-    for (let i=0;i<50;i++) { try { await fetch(`http://127.0.0.1:${port}/`); await Bun.sleep(100); } catch { stopped=true; break; } }
-    expect(stopped).toBe(true);
+    await waitForPortRelease();
     const grants = await client!.call("remote.devices", {}) as {devices: unknown[]};
     expect(grants.devices).toHaveLength(1);
   } finally {
     client?.close(); processHandle?.kill("SIGTERM"); if (processHandle) await processHandle.exited;
     await relay.stop(); await rm(root, { recursive:true,force:true });
   }
-}, 35_000);
+}, 45_000);

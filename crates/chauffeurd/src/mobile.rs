@@ -296,7 +296,6 @@ impl MobileHost {
     pub async fn serve(&self, daemon: Arc<Daemon>) {
         let client = host_client();
         let mut child: Option<Child> = None;
-        let mut credentials: Option<ChildStdin> = None;
         let mut refresh_at = tokio::time::Instant::now();
         let mut revision = self.revision.load(Ordering::Relaxed);
         let mut retry_at = tokio::time::Instant::now();
@@ -308,7 +307,6 @@ impl MobileHost {
             };
             let next = self.revision.load(Ordering::Relaxed);
             if !config.enabled || next != revision {
-                credentials = None;
                 if let Some(mut process) = child.take() {
                     let _ = process.kill().await;
                 }
@@ -321,7 +319,6 @@ impl MobileHost {
                 {
                     tracing::warn!("mobile host exited; retrying automatically");
                     child = None;
-                    credentials = None;
                     retry_at = tokio::time::Instant::now() + Duration::from_secs(5);
                     self.report(
                         "error",
@@ -342,11 +339,10 @@ impl MobileHost {
                         Err(error) => Err(error),
                     };
                     match result {
-                        Ok((process, input)) => {
+                        Ok(process) => {
                             tracing::info!("mobile host started");
                             *self.pid.lock().unwrap() = process.id();
                             child = Some(process);
-                            credentials = input;
                             refresh_at = tokio::time::Instant::now() + REFRESH_AFTER;
                         }
                         Err(error) => {
@@ -355,8 +351,9 @@ impl MobileHost {
                         }
                     }
                 }
-                if let Some(input) = credentials.as_mut()
+                if self.managed(&config.relay)
                     && tokio::time::Instant::now() >= refresh_at
+                    && let Some(input) = child.as_mut().and_then(|process| process.stdin.as_mut())
                 {
                     let updated = match self.verify_access(&daemon, &config.relay).await {
                         Ok(token) => write_credential(input, &token).await.map_err(Error::from),
@@ -365,7 +362,6 @@ impl MobileHost {
                     match renewal_delay(updated) {
                         Ok(delay) => refresh_at = tokio::time::Instant::now() + delay,
                         Err(error) => {
-                            credentials = None;
                             if let Some(mut process) = child.take() {
                                 let _ = process.kill().await;
                             }
@@ -451,7 +447,7 @@ impl MobileHost {
         daemon: &Daemon,
         config: &Config,
         google_token: Option<String>,
-    ) -> anyhow::Result<(Child, Option<ChildStdin>)> {
+    ) -> anyhow::Result<Child> {
         use std::process::Stdio;
         let managed = google_token.is_some();
         let key = google_token
@@ -482,17 +478,18 @@ impl MobileHost {
         } else {
             serde_json::json!({"relay": config.relay, "adminToken": key, "controlToken": control})
         };
-        let mut input = child
+        // Keep stdin on the child for its whole lifetime, including personal relays.
+        let input = child
             .stdin
-            .take()
+            .as_mut()
             .ok_or_else(|| anyhow::anyhow!("missing stdin"))?;
-        write_credential(&mut input, &payload.to_string()).await?;
+        write_credential(input, &payload.to_string()).await?;
         let output = child
             .stdout
             .take()
             .ok_or_else(|| anyhow::anyhow!("missing stdout"))?;
         tokio::spawn(hold_control(self.control.clone(), control, output));
-        Ok((child, managed.then_some(input)))
+        Ok(child)
     }
 }
 /// Keeps a host's `control` in `place` from when it says that it holds its port until it ends.
