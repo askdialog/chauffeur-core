@@ -17,6 +17,8 @@ struct Fake {
     root: String,
     redirect: Mutex<String>,
     challenge: Mutex<String>,
+    failures: AtomicUsize,
+    requests: AtomicUsize,
     scope: Mutex<String>,
     refreshes: AtomicUsize,
     refused: AtomicBool,
@@ -131,6 +133,14 @@ impl Fake {
     }
 
     fn mcp(&self, method: Method, headers: HeaderMap, body: Bytes) -> Response {
+        self.requests.fetch_add(1, SeqCst);
+        if self
+            .failures
+            .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
         let current = self.refreshes.load(SeqCst);
         assert_eq!(
             headers["authorization"],
@@ -147,6 +157,37 @@ impl Fake {
             };
         }
         let request: Value = serde_json::from_slice(&body).unwrap();
+        match request["params"]["name"].as_str() {
+            Some("gone") => return StatusCode::NOT_FOUND.into_response(),
+            Some("large-error") => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"jsonrpc":"2.0","id":1,"error":{"message":"x".repeat(65536)}})),
+                )
+                    .into_response();
+            }
+            Some("html") => {
+                return (StatusCode::BAD_REQUEST, "<html>private-code</html>").into_response();
+            }
+            Some("busy") => {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", "8")],
+                    Json(json!({"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"busy"}})),
+                )
+                    .into_response();
+            }
+            Some("list-error") => {
+                return Json(
+                    json!({"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"later"}}),
+                )
+                .into_response();
+            }
+            Some("ordered") => {
+                return ([("content-type", "application/json")], ORDERED).into_response();
+            }
+            _ => {}
+        }
         let result = match request["method"].as_str().unwrap() {
             "initialize" => {
                 assert_eq!(request["params"]["capabilities"], json!({"other":{}}));
@@ -200,12 +241,6 @@ fn id() -> ConnectionParams {
 }
 
 impl Fixture {
-    async fn online() -> (Self, SessionConnection) {
-        let f = Self::new().await;
-        f.connect(ConnectionLevel::Write).await;
-        let c = f.session(false).await;
-        (f, c)
-    }
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(&dir);
@@ -216,7 +251,10 @@ impl Fixture {
             root: format!("http://{}", listener.local_addr().unwrap()),
             ..Default::default()
         });
-        let app = Router::new().fallback(serve).with_state(fake.clone());
+        let app = Router::new()
+            .fallback(serve)
+            .layer(axum::extract::DefaultBodyLimit::max(40 * 1024 * 1024))
+            .with_state(fake.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut hub = Hub::new(
             Arc::downgrade(&daemon),
@@ -367,7 +405,7 @@ async fn ten_calls_rotate_one_large_secret_before_it_is_used_and_refusal_expires
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), 401);
+    assert_eq!(response.status(), 200);
     public(&response.text().await.unwrap());
     assert_eq!(s.tool().status, Status::Expired);
     assert!(s.tool().last_used.is_some());
@@ -465,7 +503,7 @@ async fn only_local_live_sessions_can_reach_the_service() {
     wrong.token = oauth::random();
     assert_eq!(
         f.post(&wrong, ping.clone()).send().await.unwrap().status(),
-        401
+        403
     );
     for (key, value, status) in [("host", "wrong", 403), ("origin", "null", 403)] {
         assert_eq!(
@@ -498,16 +536,16 @@ async fn only_local_live_sessions_can_reach_the_service() {
         assert!(r.status().is_success());
     }
     f.hub.close("chat");
-    assert_eq!(f.post(&c, ping.clone()).send().await.unwrap().status(), 401);
+    assert_eq!(f.post(&c, ping.clone()).send().await.unwrap().status(), 403);
     let c = f.session(false).await;
     f.hub.clear();
-    assert_eq!(f.post(&c, ping.clone()).send().await.unwrap().status(), 401);
+    assert_eq!(f.post(&c, ping.clone()).send().await.unwrap().status(), 403);
     let c = f.session(false).await;
     f.hub
         .handle(ClientCall::ConnectionsDisconnect(id()))
         .await
         .unwrap();
-    assert_eq!(f.post(&c, ping).send().await.unwrap().status(), 401);
+    assert_eq!(f.post(&c, ping).send().await.unwrap().status(), 200);
     assert!(
         vault::load(&f.hub.secrets, &f.hub.services[0].key())
             .unwrap()
@@ -628,6 +666,77 @@ async fn a_locked_keyring_does_not_lose_the_rotated_token() {
     assert_eq!(serde_json::to_value(grant).unwrap()["refresh"], refresh(1));
 }
 
+const ORDERED: &str = r#"{"jsonrpc":"2.0", "id":1, "result":{"tools":[{"name":"page2","annotations":{"readOnlyHint":true},"inputSchema":{"properties":{"z":{},"a":{}}}},{"name":"edit"}]}}"#;
+
+impl Fixture {
+    async fn online() -> (Self, SessionConnection) {
+        let f = Self::new().await;
+        f.connect(ConnectionLevel::Write).await;
+        let c = f.session(false).await;
+        (f, c)
+    }
+    fn request(&self, c: &SessionConnection, method: &str, name: &str) -> reqwest::RequestBuilder {
+        self.post(
+            c,
+            json!({"jsonrpc":"2.0","method":method,"id":1,"params":{"name":name}}),
+        )
+    }
+}
+
+#[tokio::test]
+async fn one_rejection_replays_once_and_two_leave_the_agent_connected() {
+    let (f, c) = Fixture::online().await;
+    f.fake.failures.store(1, SeqCst);
+    assert!(f.rpc(&c, "tools/call", "edit", false).await["result"].is_object());
+    assert_eq!(f.fake.writes.load(SeqCst), 1);
+    assert_eq!(f.fake.refreshes.load(SeqCst), 2);
+    f.fake.failures.store(2, SeqCst);
+    let result = f.rpc(&c, "tools/call", "edit", false).await;
+    assert_eq!(result["result"]["isError"], true);
+    assert_eq!(f.fake.requests.load(SeqCst), 4);
+    assert_eq!(f.hub.tools()[0].status, Status::Expired);
+    assert!(
+        f.rpc(&c, "ping", "", false).await["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Settings")
+    );
+}
+
+#[tokio::test]
+async fn lost_sessions_have_the_exact_recovery_body_and_are_forgotten() {
+    let (f, c) = Fixture::online().await;
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"other":{}}}});
+    f.post(&c, init).send().await.unwrap();
+    for _ in 0..2 {
+        let r = f
+            .request(&c, "ping", "gone")
+            .header("mcp-session-id", "sid")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 404);
+        assert_eq!(
+            r.text().await.unwrap(),
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Session not found"}}"#
+        );
+    }
+    assert_eq!(f.fake.requests.load(SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_large_attachment_reaches_the_tool() {
+    let (f, c) = Fixture::online().await;
+    assert_eq!(
+        f.request(&c, "tools/call", &"a".repeat(3 * 1024 * 1024))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+}
+
 #[tokio::test]
 async fn write_uses_the_challenge_and_never_asks_for_every_server_scope() {
     let f = Fixture::new().await;
@@ -644,6 +753,84 @@ async fn write_uses_the_challenge_and_never_asks_for_every_server_scope() {
             expected
         );
     }
+}
+
+#[tokio::test]
+async fn retry_advice_and_list_errors_reach_the_client() {
+    let (f, c) = Fixture::online().await;
+    let r = f.request(&c, "tools/call", "busy").send().await.unwrap();
+    assert_eq!(r.status(), 429);
+    for name in ["html", "large-error"] {
+        let response = f.request(&c, "tools/call", name).send().await.unwrap();
+        assert_eq!(response.status(), 400);
+        assert_eq!(
+            response.text().await.unwrap(),
+            "The MCP service refused this request."
+        );
+    }
+    assert_eq!(r.headers()["retry-after"], "8");
+    assert_eq!(r.json::<Value>().await.unwrap()["error"]["message"], "busy");
+    assert_eq!(
+        f.rpc(&c, "tools/list", "list-error", false).await["error"]["code"],
+        -32002
+    );
+}
+
+#[tokio::test]
+async fn schema_order_survives_filtering_and_unchanged_lists_are_identical() {
+    let (f, c) = Fixture::online().await;
+    let r = f.request(&c, "tools/list", "ordered").send().await.unwrap();
+    assert_eq!(r.text().await.unwrap(), ORDERED);
+    let c = f.session(true).await;
+    let text = f
+        .request(&c, "tools/list", "ordered")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(text.contains(r#""properties":{"z":{},"a":{}}"#));
+    assert!(!text.contains("edit"));
+}
+
+#[tokio::test]
+async fn rereading_the_first_page_keeps_known_reads_on_later_pages() {
+    let (f, _) = Fixture::online().await;
+    let c = f.session(true).await;
+    f.rpc(&c, "tools/list", "ordered", false).await;
+    f.rpc(&c, "tools/list", "", false).await;
+    assert!(f.rpc(&c, "tools/call", "page2", false).await["result"].is_object());
+}
+
+#[tokio::test]
+async fn read_only_accepts_logging_and_silently_drops_denied_notifications() {
+    let (f, _) = Fixture::online().await;
+    let c = f.session(true).await;
+    assert!(f.rpc(&c, "logging/setLevel", "", false).await["result"].is_object());
+    let r = f
+        .post(
+            &c,
+            json!({"jsonrpc":"2.0","method":"notifications/unknown"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    assert!(r.bytes().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn usage_is_current_but_bursts_publish_only_once() {
+    let (f, c) = Fixture::online().await;
+    let mut events = f.daemon.events.subscribe();
+    f.rpc(&c, "tools/call", "look", false).await;
+    let first = f.hub.tools()[0].last_used.clone();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    f.rpc(&c, "tools/call", "look", false).await;
+    assert_ne!(first, f.hub.tools()[0].last_used);
+    assert_eq!(events.len(), 1);
+    assert!(events.try_recv().is_ok());
 }
 
 fn restart(f: &Fixture) -> Arc<Hub> {
@@ -684,4 +871,26 @@ async fn startup_retries_an_unreadable_store_at_most_once_a_minute() {
             assert_eq!(next.open("test", "work", false).await.unwrap().len(), 1);
         }
     }
+}
+
+#[tokio::test]
+async fn a_disconnected_service_explains_how_to_continue_without_starting_agent_auth() {
+    let (f, c) = Fixture::online().await;
+    f.hub
+        .handle(ClientCall::ConnectionsDisconnect(id()))
+        .await
+        .unwrap();
+    let reply = f.rpc(&c, "tools/call", "look", false).await;
+    assert_eq!(reply["result"]["isError"], true);
+    assert!(
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Fake is signed out")
+    );
+    let mut wrong = c.clone();
+    wrong.token = oauth::random();
+    let r = f.request(&wrong, "ping", "").send().await.unwrap();
+    assert_eq!(r.status(), 403);
+    assert!(!r.headers().contains_key("www-authenticate"));
 }

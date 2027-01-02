@@ -60,6 +60,7 @@ struct Credentials {
 
 struct State {
     last_probe: Option<Instant>,
+    last_event: Option<Instant>,
     tool: Tool,
     pending: Option<Pending>,
 }
@@ -90,6 +91,7 @@ impl Service {
             state: Mutex::new(State {
                 pending: None,
                 last_probe: None,
+                last_event: None,
                 tool: Tool {
                     id: id.into(),
                     name: name.into(),
@@ -372,6 +374,7 @@ impl Hub {
                 state.pending = None;
                 state.tool.status = Status::On;
                 state.tool.last_used = None;
+                state.last_event = None;
                 drop(state);
                 hub.publish(true);
             } else {
@@ -393,6 +396,7 @@ impl Hub {
             state.tool.status = Status::Off;
             state.tool.error = None;
             state.tool.last_used = None;
+            state.last_event = None;
             state.tool.level = ConnectionLevel::default();
         }
         self.withdraw(service);

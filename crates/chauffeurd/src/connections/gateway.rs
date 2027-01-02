@@ -34,12 +34,8 @@ const UPSTREAM: Failure = (
     "The tool did not answer. Try again.",
 );
 const DENIED: Failure = (
-    StatusCode::UNAUTHORIZED,
+    StatusCode::FORBIDDEN,
     "This session has ended. Reopen the chat.",
-);
-const RECONNECT: Failure = (
-    StatusCode::UNAUTHORIZED,
-    "Reconnect this tool in Chauffeur Settings.",
 );
 const LIMIT: usize = 8 * 1024 * 1024;
 
@@ -53,6 +49,7 @@ pub(super) async fn listen(hub: &Arc<Hub>) -> crate::Result<String> {
         .to_string();
     let app = Router::new()
         .route("/{id}", any(proxy))
+        .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
         .with_state(Arc::downgrade(hub));
     let shutdown = hub.shutdown.clone();
     tokio::spawn(async move {
@@ -91,17 +88,12 @@ async fn proxy(
             .find(|s| bool::from(s.bearer.as_bytes().ct_eq(bearer.as_bytes())))
             .ok_or(DENIED)?;
         (
-            session.grants.get(&id).cloned().ok_or(DENIED)?,
+            session.grants.get(&id).cloned(),
             session.read_only,
             session.workspace.clone(),
         )
     };
     let service = hub.service(&id).map_err(|_| DENIED)?;
-    if let Some(sid) = header(&headers, "mcp-session-id")
-        && !permit.sessions.lock().unwrap().contains(sid)
-    {
-        return Err(DENIED);
-    }
     let mut message = match method {
         Method::POST => Some(serde_json::from_slice::<Value>(&body).map_err(|_| BAD)?),
         Method::GET | Method::DELETE => None,
@@ -123,72 +115,95 @@ async fn proxy(
     }
     let request = message.as_ref().unwrap_or(&Value::Null);
     let list = request["method"] == "tools/list";
-    // A disconnected HTTP client must not cancel a rotation between receiving
-    // the new refresh token and saving it.
-    let owner = hub.clone();
-    let access = tokio::spawn(async move { owner.access(owner.service(&id)?).await })
-        .await
-        .map_err(|_| UPSTREAM)?
-        .map_err(|e| {
-            if matches!(e, crate::Error::Unauthorized(_)) {
-                RECONNECT
-            } else {
-                UPSTREAM
-            }
-        })?;
-    if permit.cancel.is_cancelled() {
-        return Err(DENIED);
-    }
-    let tool = service.active();
-    if tool.status != Status::On {
-        return Err(RECONNECT);
-    }
-    let read_only = restricted || tool.level == ConnectionLevel::Read;
-    if read_only && message.is_some() && !allowed(&permit, request) {
-        let message = format!(
-            "{} is read-only here. Choose a listed read-only tool.",
-            tool.name
-        );
-        return Ok(Json(json!({
-            "jsonrpc": "2.0",
-            "id": request["id"],
-            "error": {"code": -32601, "message": message}
-        }))
-        .into_response());
-    }
-    let mut upstream = hub
-        .client
-        .request(method.clone(), &service.url)
-        .bearer_auth(&access);
-    for key in [
-        "accept",
-        "mcp-session-id",
-        "mcp-protocol-version",
-        "last-event-id",
-    ] {
-        if let Some(value) = headers.get(key) {
-            upstream = upstream.header(key, value)
-        }
-    }
-    if message.is_some() {
-        upstream = upstream.json(request)
-    }
-    let response = tokio::select! {
-        _=permit.cancel.cancelled()=>return Err(DENIED),
-        result=upstream.send()=>result.map_err(|_|UPSTREAM)?,
+    let Some(permit) = permit else {
+        return Ok(signed_out(service, request));
     };
-    let status = response.status();
-    if status == StatusCode::UNAUTHORIZED {
+    let sid = header(&headers, "mcp-session-id");
+    if let Some(sid) = sid
+        && !permit.sessions.lock().unwrap().contains(sid)
+    {
+        return Ok(lost_session());
+    }
+    let mut replayed = false;
+    let response = loop {
+        if permit.cancel.is_cancelled() {
+            return Ok(signed_out(service, request));
+        }
+        // A dropped request must not interrupt rotation before the new grant is saved.
+        let owner = hub.clone();
+        let key = id.clone();
+        let access = match tokio::spawn(async move { owner.access(owner.service(&key)?).await })
+            .await
+            .map_err(|_| UPSTREAM)?
+        {
+            Ok(value) => value,
+            Err(crate::Error::Unauthorized(_)) => return Ok(signed_out(service, request)),
+            Err(_) => return Err(UPSTREAM),
+        };
+        let tool = service.active();
+        if permit.cancel.is_cancelled() || tool.status != Status::On {
+            return Ok(signed_out(service, request));
+        }
+        let read_only = restricted || tool.level == ConnectionLevel::Read;
+        if read_only && message.is_some() && !allowed(&permit, request) {
+            if request.get("id").is_none() {
+                return Ok(StatusCode::ACCEPTED.into_response());
+            }
+            let message = format!(
+                "{} is read-only here. Choose a listed read-only tool.",
+                tool.name
+            );
+            return Ok(Json(json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32601,"message":message}})).into_response());
+        }
+        let mut upstream = hub
+            .client
+            .request(method.clone(), &service.url)
+            .bearer_auth(&access);
+        for key in [
+            "accept",
+            "mcp-session-id",
+            "mcp-protocol-version",
+            "last-event-id",
+        ] {
+            if let Some(value) = headers.get(key) {
+                upstream = upstream.header(key, value)
+            }
+        }
+        if message.is_some() {
+            upstream = upstream.json(request)
+        }
+        let response = tokio::select! {
+            _=permit.cancel.cancelled()=>return Ok(signed_out(service,request)),
+            result=upstream.send()=>result.map_err(|_|UPSTREAM)?,
+        };
+        if response.status() != StatusCode::UNAUTHORIZED {
+            break response;
+        }
+        // Another request may already have replaced this exact token.
         let mut credentials = service.credentials.lock().await;
         if let Some(current) = credentials.as_mut()
             && current.access.as_ref().is_some_and(|a| a.value == access)
         {
-            current.access = None;
+            if replayed {
+                hub.expire(service, &mut credentials).await
+            } else {
+                current.access = None
+            }
         }
-        return Err((status, "The connection needs refreshing. Try again."));
+        if replayed {
+            return Ok(signed_out(service, request));
+        }
+        replayed = true;
+    };
+    let status = response.status();
+    if status == StatusCode::NOT_FOUND
+        && let Some(sid) = sid
+    {
+        permit.sessions.lock().unwrap().remove(sid);
+        return Ok(lost_session());
     }
     if !status.is_success() {
-        return Err((status, "The MCP service refused this request."));
+        return Ok(service_error(response).await);
     }
     if request["method"] == "initialize"
         && let Some(sid) = header(response.headers(), "mcp-session-id")
@@ -201,11 +216,19 @@ async fn proxy(
         permit.sessions.lock().unwrap().remove(sid);
     }
     if request["method"] == "tools/call" {
-        service.state.lock().unwrap().tool.last_used = Some(ToolUseInfo {
+        let mut state = service.state.lock().unwrap();
+        state.tool.last_used = Some(ToolUseInfo {
             at: crate::store::now(),
             workspace,
         });
-        hub.publish(false);
+        if state
+            .last_event
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+        {
+            state.last_event = Some(std::time::Instant::now());
+            drop(state);
+            hub.publish(false);
+        }
     }
     let mut builder = Response::builder().status(status);
     for key in [
@@ -241,6 +264,54 @@ async fn proxy(
     builder.body(body).map_err(|_| UPSTREAM)
 }
 
+fn signed_out(service: &Service, request: &Value) -> Response {
+    let message = format!(
+        "{} is signed out. The user can reconnect it in Chauffeur, Settings › Connections. Go on with what does not need it.",
+        service.tool().name
+    );
+    let mut reply = json!({"jsonrpc":"2.0","id":request["id"]});
+    if request["method"] == "tools/call" {
+        reply["result"] = json!({"isError":true,"content":[{"type":"text","text":message}]});
+    } else {
+        reply["error"] = json!({"code":-32000,"message":message});
+    }
+    Json(reply).into_response()
+}
+
+fn lost_session() -> Response {
+    // Clients use this exact MCP error to reinitialize their upstream session.
+    (
+        StatusCode::NOT_FOUND,
+        [("content-type", "application/json")],
+        r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Session not found"}}"#,
+    )
+        .into_response()
+}
+
+async fn service_error(mut response: reqwest::Response) -> Response {
+    let status = response.status();
+    let retry = response.headers().get("retry-after").cloned();
+    let read = async {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if bytes.len() + chunk.len() > 65536 {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let value: Value = serde_json::from_slice(&bytes).ok()?;
+        (value["jsonrpc"] == "2.0" && value["error"].is_object()).then_some(bytes)
+    };
+    let mut reply = match tokio::time::timeout(Duration::from_secs(10), read).await {
+        Ok(Some(bytes)) => (status, [("content-type", "application/json")], bytes).into_response(),
+        _ => (status, "The MCP service refused this request.").into_response(),
+    };
+    if let Some(value) = retry {
+        reply.headers_mut().insert("retry-after", value);
+    }
+    reply
+}
+
 fn allowed(permit: &Permission, message: &Value) -> bool {
     match message["method"].as_str() {
         Some("tools/call") => message
@@ -251,6 +322,7 @@ fn allowed(permit: &Permission, message: &Value) -> bool {
             "initialize"
             | "notifications/initialized"
             | "notifications/cancelled"
+            | "logging/setLevel"
             | "ping"
             | "tools/list"
             | "resources/list"
@@ -303,39 +375,66 @@ async fn tools(
                 if value.get("id") != request.get("id") {
                     continue;
                 }
-                let result = filter(value, request, service, permit, restricted)?;
+                let Some(result) = filter(data.as_bytes(), service, permit, restricted)? else {
+                    buffer.truncate(offset);
+                    return Ok(buffer);
+                };
                 return Ok(format!("event: message\ndata: {result}\n\n").into_bytes());
             }
         }
     }
-    let value = serde_json::from_slice(&buffer).map_err(|_| UPSTREAM)?;
-    Ok(filter(value, request, service, permit, restricted)?
-        .to_string()
-        .into_bytes())
+    let value: Value = serde_json::from_slice(&buffer).map_err(|_| UPSTREAM)?;
+    if value.get("id") != request.get("id") {
+        return Err(UPSTREAM);
+    }
+    match filter(&buffer, service, permit, restricted)? {
+        Some(result) => Ok(result.into_bytes()),
+        None => Ok(buffer),
+    }
+}
+
+// Borrow the original tool definitions. Serializing their schemas through
+// Value would reorder properties before the model sees them.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Page<'a> {
+    #[serde(borrow)]
+    tools: Vec<&'a serde_json::value::RawValue>,
+    #[serde(flatten)]
+    other: std::collections::BTreeMap<String, Value>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Reply<'a> {
+    #[serde(borrow)]
+    result: Option<Page<'a>>,
+    #[serde(flatten)]
+    other: std::collections::BTreeMap<String, Value>,
 }
 
 fn filter(
-    mut value: Value,
-    request: &Value,
+    bytes: &[u8],
     service: &Service,
     permit: &Permission,
     restricted: bool,
-) -> Result<Value, Failure> {
-    if value.get("id") != request.get("id") || permit.cancel.is_cancelled() {
+) -> Result<Option<String>, Failure> {
+    if permit.cancel.is_cancelled() {
         return Err(UPSTREAM);
     }
-    let tools = value
-        .pointer_mut("/result/tools")
-        .and_then(Value::as_array_mut)
-        .ok_or(UPSTREAM)?;
-    let read_only = restricted || service.active().level == ConnectionLevel::Read;
-    let mut reads = permit.reads.lock().unwrap();
-    if request.pointer("/params/cursor").is_none() {
-        reads.clear()
+    let mut reply: Reply = serde_json::from_slice(bytes).map_err(|_| UPSTREAM)?;
+    if reply.other.get("error").is_some_and(Value::is_object) {
+        return Ok(None);
     }
-    tools.retain(|tool| {
+    let page = reply.result.as_mut().ok_or(UPSTREAM)?;
+    let read_only = restricted || service.active().level == ConnectionLevel::Read;
+    let count = page.tools.len();
+    let mut reads = permit.reads.lock().unwrap();
+    // A list can span several pages. Only update names on the current page.
+    page.tools.retain(|raw| {
+        let Ok(tool) = serde_json::from_str::<Value>(raw.get()) else {
+            return !read_only;
+        };
         let Some(name) = tool["name"].as_str() else {
-            return false;
+            return !read_only;
         };
         let read = tool.pointer("/annotations/readOnlyHint") == Some(&Value::Bool(true));
         if read {
@@ -345,5 +444,10 @@ fn filter(
         }
         read || !read_only
     });
-    Ok(value)
+    if page.tools.len() == count {
+        return Ok(None);
+    }
+    serde_json::to_string(&reply)
+        .map(Some)
+        .map_err(|_| UPSTREAM)
 }
