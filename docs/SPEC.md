@@ -921,6 +921,10 @@ iOS and Android. On a managed relay, users can check and activate this access in
 Settings › Connections after signing in. Removing an invitation closes existing relay
 sessions when the policy is applied. This grants no access to the Office or Slack.
 
+An approved phone can ask for the computer's name. On macOS this is ComputerName.
+On Linux it is the pretty hostname or, if unavailable, the hostname without a
+trailing `.local`. The host reads it again on each request.
+
 The daemon supervises a bundled `chauffeur-mobile-host` process after the user
 turns on mobile access. It starts again with the daemon, restarts after a crash,
 and stops on disable or daemon shutdown. Closing the desktop window leaves it
