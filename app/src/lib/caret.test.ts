@@ -63,6 +63,26 @@ function type(area: HTMLTextAreaElement, at: number, words: string) {
   area.dispatchEvent(new window.Event("input", { bubbles: true }));
 }
 
+domTest("written with the keyboard elsewhere, the words leave the end of the message in sight if it was", file, async () => {
+  /** A message that shows 80 px of its text, this far down it, once its words are there. */
+  const after = (text: string, down: number) => {
+    const area = field(text);
+    const sizes = { scrollHeight: () => (area.value.includes("Fix it.") ? 300 : area.value ? 200 : 80), clientHeight: () => 80 };
+    for (const [name, get] of Object.entries(sizes)) Object.defineProperty(area, name, { get });
+    area.scrollTop = down;
+    const place = placeIn(area);
+    place.hold();
+    place.write("Fix it.");
+    expect(document.activeElement).not.toBe(area);
+    return area.scrollTop;
+  };
+  expect(after("|", 0)).toBeGreaterThanOrEqual(220);
+  expect(after("Hello.|", 120)).toBeGreaterThanOrEqual(220);
+  // One reads higher in it, or they came higher.
+  expect(after("Hello.|", 40)).toBe(40);
+  expect(after("Hello. | Thanks.", 120)).toBe(120);
+});
+
 domTest("written on both sides of the place meanwhile, the words still come there", file, async () => {
   const area = field("AB|CD");
   const place = placeIn(area);

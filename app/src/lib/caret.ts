@@ -94,7 +94,13 @@ export function placeIn(field: HTMLTextAreaElement, { keep, example }: { keep?: 
       // Typed only with the keyboard in it. Lent to it, what the user writes elsewhere would lose it (a
       // name edited in place would end there), and a field behind a dialog does not take it: the
       // dialog's own would get the words.
-      if (document.activeElement !== field) return put(field, whole);
+      if (document.activeElement !== field) {
+        const low = end === text.length && field.scrollTop + field.clientHeight >= field.scrollHeight - 1;
+        put(field, whole);
+        // The end of a full message stays in sight, as with the keyboard in it.
+        if (low) field.scrollTop = field.scrollHeight;
+        return;
+      }
       const after = (at: number) => (at < start ? at : Math.max(at, end) + typed.length - (end - start));
       const caret = [after(field.selectionStart), after(field.selectionEnd)] as const;
       select(field, start, end);

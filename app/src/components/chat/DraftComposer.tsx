@@ -120,7 +120,7 @@ export function DraftComposer({
         onPaste={attachments.onPaste}
         placeholder={placeholder}
         disabled={sending}
-        className="h-[78px] text-[13.5px] *:px-3 [&>textarea]:pt-[11px]"
+        className="h-[78px] text-[13.5px] *:px-3 [--above:11px]"
       />
       {/* In a narrow side panel, the keyboard hint goes first, then the end of the model's name, and nothing wraps: what one says takes the pickers' room. */}
       <div className="flex min-w-0 items-center gap-1 px-1.5 pb-1.5">

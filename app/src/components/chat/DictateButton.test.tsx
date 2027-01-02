@@ -455,7 +455,7 @@ domTest("the second press of a double click on Done does not open the microphone
 
 const soFar = () => byId("dictate-so-far")?.textContent ?? null;
 
-domTest("in a plain field, what one says shows by the microphone as it is understood, until it is written", file, async (dom) => {
+domTest("in a plain field with text, what one says shows by the microphone as it is understood, until it is written", file, async (dom) => {
   const daemon = await dictationDaemon(READY);
   daemon.understood = { settled: null, text: "" };
   const written = Promise.withResolvers<string>();
@@ -494,6 +494,78 @@ domTest("in a plain field, what one says shows by the microphone as it is unders
   }
 });
 
+domTest("in an empty field, what one says shows where it will be written; typed in meanwhile, by the microphone, and back once erased, whole each time", file, async (dom) => {
+  const daemon = await dictationDaemon(READY);
+  daemon.understood = { settled: null, text: "" };
+  const written = Promise.withResolvers<string>();
+  daemon.written = written.promise;
+  await field(dom);
+  await dom.until(() => !!mic());
+  await speak(dom);
+  await daemon.understands("fix the login page");
+  await dom.until(() => soFar() !== null);
+  const words = byId("dictate-so-far")!;
+  /** Over the whole field, laid out as its text. */
+  const inPlace = () => byId("dictate-so-far") === words && soFar() === "fix the login page" && words.classList.contains("absolute");
+  const byTheMicrophone = () => byId("dictate-so-far") === words && soFar() === "fix the login page" && words.classList.contains("max-h-[2lh]");
+  expect([inPlace(), byTheMicrophone()]).toEqual([true, false]);
+  for (let times = 0; times < 2; times++) {
+    await dom.fill("textarea", "Hello.");
+    expect([inPlace(), byTheMicrophone()]).toEqual([false, true]);
+    await dom.fill("textarea", "");
+    expect([inPlace(), byTheMicrophone()]).toEqual([true, false]);
+  }
+  await dom.click('[data-testid="dictate-done"]');
+  expect(inPlace()).toBe(true);
+  await act(async () => written.resolve("Fix the login page."));
+  expect([text(), soFar()]).toEqual(["Fix the login page.", null]);
+});
+
+domTest("in an empty field, the caret goes out of sight with the start of words longer than it", file, async (dom) => {
+  const daemon = await dictationDaemon(READY);
+  daemon.understood = { settled: null, text: "" };
+  // Ten pixels a word, in a field of 80.
+  Object.defineProperty(window.HTMLDivElement.prototype, "scrollHeight", { configurable: true, get(this: HTMLElement) { return this.textContent!.split(" ").length * 10; } });
+  const scroll = { at: 0 };
+  Object.defineProperty(window.HTMLDivElement.prototype, "scrollTop", { configurable: true, get: () => scroll.at, set: (to: number) => { scroll.at = Math.max(0, to - 80); } });
+  await field(dom);
+  await dom.until(() => !!mic());
+  await speak(dom);
+  const caret = () => document.querySelector("textarea")!.style.caretColor;
+  const understands = async (words: string) => { await daemon.understands(words); await dom.until(() => soFar() === words); return caret(); };
+  expect(await understands("one two three")).toBe("");
+  const long = "one two three four five six seven eight nine ten";
+  expect(await understands(long)).toBe("transparent");
+  // It is where one types, by then.
+  await dom.fill("textarea", "Hello.");
+  expect(caret()).toBe("");
+  await dom.fill("textarea", "");
+  expect(caret()).toBe("transparent");
+  await press("Escape");
+  expect(caret()).toBe("");
+});
+
+domTest("a long text pasted in an empty field as one speaks has its end in sight, over the words", file, async (dom) => {
+  const daemon = await dictationDaemon(READY);
+  daemon.understood = { settled: null, text: "" };
+  // A text of 200 px in a field of 80, which lends 40 of them to the words.
+  const sizes = {
+    scrollHeight(this: HTMLTextAreaElement) { return this.value ? 200 : 80; },
+    clientHeight: () => (byId("dictate-so-far")?.classList.contains("max-h-[2lh]") ? 40 : 80),
+  };
+  for (const [name, get] of Object.entries(sizes)) Object.defineProperty(window.HTMLTextAreaElement.prototype, name, { configurable: true, get });
+  await field(dom);
+  await dom.until(() => !!mic());
+  await speak(dom);
+  await daemon.understands("then run the tests");
+  await dom.until(() => soFar() !== null);
+  const area = document.querySelector("textarea")!;
+  // Where the browser leaves it, its caret in sight at the end of what was pasted.
+  area.scrollTop = 120;
+  await dom.fill("textarea", "A long text.");
+  expect(area.scrollTop).toBeGreaterThanOrEqual(160);
+});
+
 domTest("what shows by the microphone takes its room from the field, whose end stays in sight", file, async (dom) => {
   const daemon = await dictationDaemon(READY);
   daemon.understood = { settled: null, text: "" };
@@ -504,12 +576,29 @@ domTest("what shows by the microphone takes its room from the field, whose end s
   await dom.until(() => !!mic());
   const area = document.querySelector("textarea")!;
   const understands = async (words: string) => { await daemon.understands(words); await dom.until(() => soFar() === words); return area.scrollTop; };
+  await dom.fill("textarea", "A long text.");
   area.scrollTop = 120;
   await speak(dom);
   expect(await understands("open it,")).toBeGreaterThanOrEqual(140);
   // One reads higher in it: it is left there.
   area.scrollTop = 30;
   expect(await understands("open it, then run, then merge")).toBe(30);
+});
+
+domTest("the words give the field its room back as they are written, before it scrolls to their end", file, async (dom) => {
+  const daemon = await dictationDaemon(READY);
+  daemon.understood = { settled: null, text: "" };
+  await field(dom);
+  await dom.until(() => !!mic());
+  await speak(dom);
+  await daemon.understands("fix the login page");
+  await dom.until(() => soFar() !== null);
+  /** What showed of them each time the field was scrolled. */
+  const scrolled: (string | null)[] = [];
+  Object.defineProperty(document.querySelector("textarea")!, "scrollTop", { get: () => 0, set: () => { scrolled.push(soFar()); } });
+  await dom.click('[data-testid="dictate-done"]');
+  await dom.until(() => text() === "Fix the login page.");
+  expect(new Set(scrolled)).toEqual(new Set([null]));
 });
 
 domTest("what is typed while it is written stays, after it", file, async (dom) => {

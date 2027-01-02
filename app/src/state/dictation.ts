@@ -310,6 +310,8 @@ async function transcribe(field: string, sound: Promise<string>, place: Place, s
     place.drop();
     return say({ notice: { why: "silence" } });
   }
+  // What showed of them goes as they come, in one go: a plain field lent it the room they take.
+  tell(field, { writing, place, soFar: "" });
   place.write(words);
   if (ending) say({ notice: { why: ending } });
   else tell(field, null);

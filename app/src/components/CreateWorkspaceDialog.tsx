@@ -576,7 +576,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
                       ? "What do you want to understand?"
                       : "What should the agent do?"
               }
-              className="h-[104px] text-[13.5px] *:px-3 [&>textarea]:pt-[11px]"
+              className="h-[104px] text-[13.5px] *:px-3 [--above:11px]"
               data-testid="first-prompt"
             />
             <div className="flex items-center gap-1 px-1.5 pb-1.5">

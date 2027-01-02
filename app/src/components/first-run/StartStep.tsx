@@ -167,8 +167,8 @@ export function StartStep() {
               // Held, it starts once: its repeats would start with what one just said, before it is read.
               if (!event.repeat) void send();
             }}
-            // As any example does, it goes once words show: they will take its place.
-            className={cx("h-[69px] text-[14px]", own() === undefined && "has-[p]:[&>textarea]:text-transparent")}
+            example={own() === undefined}
+            className="h-[69px] text-[14px]"
             data-testid="first-message"
           />
           <div className="mt-0.5 flex items-center gap-2">

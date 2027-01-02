@@ -75,12 +75,12 @@ domTest("once ready, what one says takes the place of the example, and not of on
     speakFor();
     await daemon.understands("where is");
     await dom.until(() => byId("dictate-so-far")?.textContent === "where is");
-    const gone = message().parentElement!.classList.contains("has-[p]:[&>textarea]:text-transparent");
+    const gone = message().classList.contains("text-transparent") && byId("dictate-so-far")!.classList.contains("absolute");
     await dom.click('[data-testid="dictate-done"]');
     await dom.until(() => !!byId("dictate"));
     return gone;
   };
-  // The example goes as soon as words show, unlike one's own.
+  // The example goes as soon as words show, which are in its place, unlike one's own.
   daemon.written = "Where is the cart?";
   expect(await say()).toBe(true);
   expect(message().value).toBe("Where is the cart?");
