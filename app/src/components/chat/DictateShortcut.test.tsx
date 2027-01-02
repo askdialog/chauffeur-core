@@ -23,6 +23,8 @@ async function key(type: "keydown" | "keyup", name: "D" | "⌘", more: KeyboardE
 }
 const down = (more?: KeyboardEventInit) => key("keydown", "D", more);
 const up = () => key("keyup", "D");
+/** Another window takes the keyboard. */
+const leave = () => act(async () => void window.dispatchEvent(new window.Event("blur")));
 
 /** Messages with their microphones, and what is beside or over them. */
 async function messages(dom: DomTest, { ids = ["f"], beside }: { ids?: string[]; beside?: ReactNode } = {}) {
@@ -119,7 +121,7 @@ domTest("D let go a moment after ⌘ is not typed meanwhile, and is a letter aga
   expect(await down({ ...alone, repeat: true })).toBe(false);
 });
 
-domTest("let go before the microphone is open, or too soon for a word, nothing is written and nothing is said of it", file, async (dom) => {
+domTest("let go before the microphone is open, nothing is written and nothing is said of it", file, async (dom) => {
   const daemon = await dictationDaemon(READY);
   await messages(dom);
   const opening = Promise.withResolvers<Refusal | null>();
@@ -130,18 +132,32 @@ domTest("let go before the microphone is open, or too soon for a word, nothing i
   expect(hearing()).toBe(false);
   await act(async () => opening.resolve({ why: "denied" }));
   expect(!!byId("dictate-bubble")).toBe(false);
-
-  // It took its time to open, and heard for less than a word.
-  daemon.opening = new Promise((resolve) => setTimeout(() => { speakFor(600); resolve(null); }, 20));
-  await down();
-  await open(dom);
-  speakFor(200);
-  await up();
-  expect(hearing()).toBe(false);
-  await dom.until(() => daemon.asked.length === 4);
-  expect(daemon.asked).toEqual(["start_recording", "cancel_recording", "start_recording", "cancel_recording"]);
-  expect(!!byId("dictate-bubble")).toBe(false);
+  await dom.until(() => daemon.asked.length === 2);
+  expect(daemon.asked).toEqual(["start_recording", "cancel_recording"]);
   expect(message().value).toBe("");
+});
+
+domTest("a short word said with the keys held is written, and nothing is said of a sound as short without one", file, async (dom) => {
+  const daemon = await dictationDaemon(READY);
+  await messages(dom);
+  /** Held for 600 ms, of which the microphone takes most to open. */
+  const sayShortly = async () => {
+    daemon.opening = new Promise((resolve) => setTimeout(() => { speakFor(500); resolve(null); }, 10));
+    await down();
+    await open(dom);
+    speakFor(100);
+    await up();
+    expect(hearing()).toBe(false);
+  };
+  daemon.written = "Oui.";
+  await sayShortly();
+  await dom.until(() => message().value === "Oui." && !!byId("dictate"));
+  daemon.written = "";
+  await sayShortly();
+  await dom.until(() => !!byId("dictate"));
+  expect(daemon.asked.filter((one) => one.startsWith("dictation.transcribe"))).toHaveLength(2);
+  expect(!!byId("dictate-bubble")).toBe(false);
+  expect(message().value).toBe("Oui.");
 });
 
 domTest("pressed twice in a row, the microphone stays open: there is no word to write yet", file, async (dom) => {
@@ -174,6 +190,27 @@ domTest("Esc gives up what is said with the keys held, and letting them go write
   await dom.until(() => daemon.asked.length === 2);
   expect(daemon.asked).toEqual(["start_recording", "cancel_recording"]);
   expect(message().value).toBe("");
+});
+
+domTest("what the keys opened is over: let go of, or out of sight, they do nothing to what one says elsewhere since", file, async (dom) => {
+  const daemon = await dictationDaemon(READY);
+  await messages(dom, { ids: ["first", "second"] });
+  for (const end of [up, leave]) {
+    await act(async () => message("first").focus());
+    await down();
+    await open(dom);
+    speakFor(3000);
+    await press("Escape", { metaKey: isMac, ctrlKey: !isMac });
+    // With the mouse, the keys still down.
+    await dom.click('#second [data-testid="dictate"]');
+    await open(dom);
+    speakFor(200);
+    await end();
+    expect([hearing("first"), hearing("second")]).toEqual([false, true]);
+    await act(async () => message("second").focus());
+    await press("Escape");
+  }
+  expect(daemon.asked.filter((one) => one.startsWith("dictation."))).toEqual([]);
 });
 
 domTest("without its model, it opens the microphone's bubble, as a press on it does", file, async (dom) => {
@@ -258,10 +295,9 @@ domTest("an editor with a use for the same keys keeps them", file, async (dom) =
   expect(hearing()).toBe(true);
 });
 
-domTest("another window in front ends what one says with the keys held, which nobody sees let go, and not what one pressed for", file, async (dom) => {
-  await dictationDaemon(READY);
+domTest("another window in front always ends what one says with the keys held, which nobody sees let go, and not what one pressed for", file, async (dom) => {
+  const daemon = await dictationDaemon(READY);
   await messages(dom);
-  const leave = () => act(async () => void window.dispatchEvent(new window.Event("blur")));
   await down();
   await open(dom);
   await up();
@@ -274,5 +310,27 @@ domTest("another window in front ends what one says with the keys held, which no
   speakFor(3000);
   await leave();
   expect(hearing()).toBe(false);
-  await dom.until(() => message().value === "Fix the login page.");
+  await dom.until(() => message().value === "Fix the login page." && !!byId("dictate"));
+
+  // As soon as it is: what was said is written, and nothing is said of it when nothing was.
+  for (const [written, whole] of [["Then run the tests.", "Fix the login page. Then run the tests."], ["", "Fix the login page. Then run the tests."]] as const) {
+    daemon.written = written;
+    await down();
+    await open(dom);
+    speakFor(200);
+    await leave();
+    expect(hearing()).toBe(false);
+    await dom.until(() => message().value === whole && !!byId("dictate"));
+    expect(!!byId("dictate-bubble")).toBe(false);
+  }
+
+  // The system may be asking the user to allow it.
+  const opening = Promise.withResolvers<Refusal | null>();
+  daemon.opening = opening.promise;
+  await down();
+  await leave();
+  expect(hearing()).toBe(false);
+  await act(async () => opening.resolve(null));
+  await dom.until(() => daemon.asked.at(-1) === "cancel_recording");
+  expect([hearing(), !!byId("dictate-bubble")]).toEqual([false, false]);
 });

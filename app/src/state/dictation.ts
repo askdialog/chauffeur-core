@@ -60,8 +60,8 @@ type Dictation = {
 const DECLINED_KEY = "chauffeur.dictationDeclined";
 /** How many levels are kept to draw: about a second. */
 const LEVELS = 14;
-/** A recording shorter than this holds no word: it was the second press of a double click. */
-const SHORTEST_MS = 500;
+/** Sooner than this, a second press is a double click's, and does not end what the first one opened. */
+const DOUBLE_CLICK_MS = 500;
 /** How often a microphone that hears is checked to be seen. */
 const LOOK_MS = 100;
 
@@ -173,8 +173,8 @@ export function forget(field: string): void {
   tell(field, null);
 }
 
-/** Whether it heard for long enough to hold a word. */
-const spoken = ({ since }: Recording) => since !== null && Date.now() - since >= SHORTEST_MS;
+/** Whether it heard for longer than a double click takes. A word may be shorter. */
+const lasted = ({ since }: Recording) => since !== null && Date.now() - since >= DOUBLE_CLICK_MS;
 
 /** The microphone of `field` was pressed. One that hears for another field is done: its words go there. */
 export async function dictate(field: Field): Promise<void> {
@@ -239,10 +239,10 @@ function keepInSight(mine: () => Recording | null) {
   });
 }
 
-/** The microphone closes without the user: what they said so far is written in its message. */
+/** The microphone closes without Done: what was said so far is written in its message, however short. */
 function putAway(recording: Recording, ending?: Ending) {
-  if (spoken(recording)) void writeDown(recording, ending);
-  else close(recording);
+  if (recording.since === null) close(recording);
+  else void writeDown(recording, ending);
 }
 
 /** The microphone closes, and what it heard is forgotten. */
@@ -255,7 +255,7 @@ function close({ place }: Recording) {
 /** The user is done speaking in this field: the microphone closes, and the words come where the caret is. */
 export function finishDictating(field: string): void {
   const { recording } = get();
-  if (recording?.field.id !== field || !spoken(recording)) return;
+  if (recording?.field.id !== field || !lasted(recording)) return;
   void writeDown(recording);
   recording.field.focus();
 }
@@ -275,16 +275,22 @@ export function leaveField(field: string): void {
   if (said[field]?.place.keeps === false) forget(field);
 }
 
-async function writeDown({ field, place, soFar }: Recording, ending?: Ending): Promise<void> {
+async function writeDown(recording: Recording, ending?: Ending): Promise<void> {
+  const { field, place, soFar } = recording;
+  const short = !lasted(recording);
   place.hold();
   const sound = stopRecording();
   closes(sound);
   set({ recording: null });
-  await transcribe(field.id, sound, place, soFar, ending);
+  await transcribe(field.id, sound, place, { soFar, short, ending });
 }
 
-/** The sound is kept until its words are written: said again, they would not be the same. Until then, what was understood of them stays in sight. */
-async function transcribe(field: string, sound: Promise<string>, place: Place, soFar: string, ending?: Ending): Promise<void> {
+/**
+ * The sound is kept until its words are written: said again, they would not be the same. Until then, what
+ * was understood of them stays in sight. That a `short` one holds none is no news to the user.
+ */
+async function transcribe(field: string, sound: Promise<string>, place: Place, heard: { soFar: string; short: boolean; ending?: Ending }): Promise<void> {
+  const { soFar, short, ending } = heard;
   const writing = ++presses;
   tell(field, { writing, place, soFar });
   /** Not once the user gave it up. */
@@ -301,14 +307,14 @@ async function transcribe(field: string, sound: Promise<string>, place: Place, s
   try {
     words = (await client.call("dictation.transcribe", { audio })).text.trim();
   } catch (error) {
-    say({ notice: { why: "unwritten", detail: errorMessage(error) }, again: () => void transcribe(field, sound, place, soFar, ending) });
+    say({ notice: { why: "unwritten", detail: errorMessage(error) }, again: () => void transcribe(field, sound, place, heard) });
     // It may have been removed from another window.
     return void readDictation();
   }
   if (!wanted()) return;
   if (!words) {
     place.drop();
-    return say({ notice: { why: "silence" } });
+    return short ? tell(field, null) : say({ notice: { why: "silence" } });
   }
   // What showed of them goes as they come, in one go: a plain field lent it the room they take.
   tell(field, { writing, place, soFar: "" });
@@ -341,8 +347,8 @@ function takesEscape(shown: HTMLElement): boolean {
 
 /** Let go sooner, the shortcut was only pressed: the microphone stays open until its next press. */
 const HELD_MS = 500;
-/** The shortcut's keys are down since then, and the microphone open. */
-let held: { keys: KeyboardEvent; since: number } | null = null;
+/** The shortcut's keys are down since then, for this press of the microphone and no other. */
+let held: { keys: KeyboardEvent; since: number; press: number } | null = null;
 /** The shortcut's own key, when it is the last one pressed. */
 let lastKey: string | null = null;
 
@@ -372,21 +378,24 @@ function shortcut(event: KeyboardEvent) {
     pressable.click();
   }
   event.preventDefault();
-  held = get().recording && { keys: event, since: Date.now() };
+  const current = get().recording;
+  held = current && { keys: event, since: Date.now(), press: current.press };
 }
 
-/** The shortcut is let go, or nobody can tell any more, the window being behind another: who held it is done. */
-function letGo() {
+/** The shortcut is let go: who held it is done. So are they once another window has the keyboard, where nobody would see it let go. */
+function letGo(unseen: boolean) {
   const { recording } = get();
-  if (held && recording && Date.now() - held.since >= HELD_MS) putAway(recording);
+  const last = held;
   held = null;
+  if (!last || recording?.press !== last.press) return;
+  if (unseen || Date.now() - last.since >= HELD_MS) putAway(recording);
 }
 
 if (typeof window !== "undefined") {
   // After the editors, which may have a use for the same keys.
   window.addEventListener("keydown", shortcut);
-  window.addEventListener("keyup", (event) => { if (held && letsGo(event, held.keys)) letGo(); }, true);
-  window.addEventListener("blur", letGo);
+  window.addEventListener("keyup", (event) => { if (held && letsGo(event, held.keys)) letGo(false); }, true);
+  window.addEventListener("blur", () => letGo(true));
   // Before the dialog the message is in, which would close, and the agent, which would be interrupted.
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.isComposing) return;
