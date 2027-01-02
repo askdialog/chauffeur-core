@@ -1,7 +1,8 @@
 // What a Vibe session is told of the tools connected once for every agent (../connections.ts):
 // their servers, and variables of this session's environment alone that turn the user's own server of
-// the same service off and carry over what they decided for it. Vibe names a tool by its server
-// (`linear_create_issue`), and keeps its permission under that name.
+// the same service off and carry over what they decided for it. Vibe names a tool by its server, in
+// two ways: its permission is kept under `my-linear_create_issue`, while the lists of the tools it
+// hides or shows read `my_linear_create_issue`, whatever is no identifier's character being `_`.
 
 import type { SessionStartParams } from "../../protocol.ts";
 import type { McpServerSpec } from "../acp/protocol.ts";
@@ -29,6 +30,7 @@ export function vibeConnections(params: SessionStartParams, context: VibeConfigC
   const refused: string[] = [];
   const shown: string[] = [];
   const off: Array<{ name: string; disabled: true }> = [];
+  const hiding = vibeSetting(context, "disabled_tools").flatMap(strings);
   // The only tools Vibe shows, when the user listed them: the last place to give the list replaces the others'.
   const only = strings(vibeSetting(context, "enabled_tools").at(-1));
   for (const connection of connections) {
@@ -42,11 +44,13 @@ export function vibeConnections(params: SessionStartParams, context: VibeConfigC
       ...own.map((server) => ({ prefix: `${alias(server.name)}_`, hidden: strings(server.disabled_tools) })),
       ...account.map((connector) => ({ prefix: `connector_${connector.name}_`, hidden: strings(connector.disabled_tools) })),
     ];
-    const { allow, ask, deny } = decidedFor(ways.map((way) => decisions(context, way)));
+    const { allow, ask, deny } = decidedFor(ways.map((way) => decisions(context, way, hiding)));
     for (const tool of allow) tools[`${name}_${tool}`] = { permission: "always" };
     for (const tool of ask) tools[`${name}_${tool}`] = { permission: "ask" };
-    refused.push(...deny.map((tool) => `${name}_${tool}`));
-    shown.push(...ways.flatMap(({ prefix }) => only.flatMap((filter) => leftOf(filter, prefix))).map((tool) => `${name}_${tool}`));
+    for (const tool of deny) if (isName(tool)) tools[`${name}_${tool}`] = { permission: "never" };
+    const listed = identifier(`${name}_`);
+    refused.push(...deny.map((tool) => listed + (isName(tool) ? identifier(tool) : tool)), ...expressions(hiding, ways, listed));
+    shown.push(...ways.flatMap((way) => toolsIn(only, way)).map((tool) => listed + tool), ...expressions(only, ways, listed));
     for (const rule of params.always_allow ?? []) {
       const server = own.find((each) => rule.startsWith(`mcp__${identifier(each.name)}__`));
       if (server) told.always.push(rule.replace(identifier(server.name), identifier(name)));
@@ -61,15 +65,29 @@ export function vibeConnections(params: SessionStartParams, context: VibeConfigC
   return told;
 }
 
-function decisions(context: VibeConfigContext, { prefix, hidden }: Way): Decisions {
+function decisions(context: VibeConfigContext, way: Way, hiding: string[]): Decisions {
+  const { prefix, hidden } = way;
   const set = new Map<string, unknown>();
   for (const [tool, config] of vibeSetting(context, "tools").flatMap((tools) => Object.entries(table(tools)))) {
     const { permission } = table(config);
     if (tool.startsWith(prefix) && permission !== undefined) set.set(tool.slice(prefix.length), permission);
   }
   const having = (permission: string) => [...set].filter(([, value]) => value === permission).map(([tool]) => tool);
-  const filters = vibeSetting(context, "disabled_tools").flatMap(strings);
-  return { allow: having("always"), ask: having("ask"), deny: [...having("never"), ...hidden, ...filters.flatMap((filter) => leftOf(filter, prefix))] };
+  return { allow: having("always"), ask: having("ask"), deny: [...having("never"), ...hidden, ...toolsIn(hiding, way)] };
+}
+
+/** The tools of a server that the patterns of a list cover (`issues_delete_*`: `delete_*`). Vibe compares without case. */
+const toolsIn = (filters: string[], { prefix }: Way): string[] =>
+  filters.flatMap((filter) => leftOf(filter.trim().toLowerCase(), identifier(prefix).toLowerCase()));
+
+/** Whether it is one tool's name, rather than a pattern of several. */
+const isName = (tool: string): boolean => !/[*?[]/.test(tool);
+
+/** The expressions of a list that name a server of the user's (`re:^issues_delete_.*`), said of the connected one's tools. */
+function expressions(filters: string[], ways: Way[], listed: string): string[] {
+  const asked = filters.map((filter) => filter.trim()).filter((filter) => filter.startsWith("re:"));
+  const said = ways.flatMap(({ prefix }) => asked.map((filter) => filter.replace(new RegExp(identifier(prefix), "gi"), listed)));
+  return said.filter((filter) => !asked.includes(filter));
 }
 
 /** A name as Vibe writes it in a tool call: `mcp_chauffeur_linear.create_issue`. */

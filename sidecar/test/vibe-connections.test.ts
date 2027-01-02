@@ -54,13 +54,13 @@ async function told(user: User = {}, params: Partial<SessionStartParams> = {}): 
 
 const OWN = `
 [[mcp_servers]]
-name = "issues"
+name = "my-issues"
 transport = "streamable-http"
 url = "https://mcp.linear.app/mcp"
 headers = { Authorization = "Bearer their-own-key" }
 `;
 /** The user's server as the session has it: off, and without the credentials it holds. */
-const OFF = [{ name: "issues", transport: "streamable-http", url: "https://mcp.linear.app/mcp", disabled: true }];
+const OFF = [{ name: "my-issues", transport: "streamable-http", url: "https://mcp.linear.app/mcp", disabled: true }];
 
 describe("the server a Vibe session is given", () => {
   test("is the daemon's, its token told over the agent's input and in no variable of its process", async () => {
@@ -98,12 +98,13 @@ name = "Notion"
 `;
     expect(await told({ config })).toEqual({
       VIBE_CONNECTORS: [{ name: "Linear", disabled: true }],
-      VIBE_DISABLED_TOOLS: ["chauffeur-linear_delete_issue"],
+      VIBE_TOOLS: { "chauffeur-linear_delete_issue": { permission: "never" } },
+      VIBE_DISABLED_TOOLS: ["chauffeur_linear_delete_issue"],
     });
   });
 
   test("changes nothing of a session given none", async () => {
-    const config = `${OWN}\n[tools.issues_create_issue]\npermission = "always"\n`;
+    const config = `${OWN}\n[tools.my-issues_create_issue]\npermission = "always"\n`;
     for (const connections of [undefined, []]) expect(await told({ config }, { connections })).toEqual({});
   });
 });
@@ -112,15 +113,15 @@ describe("what the user decided for their own server", () => {
   test("holds for the one in its place, tool by tool, over what their environment already sets", async () => {
     const config = `
 ${OWN.trimEnd()}
-disabled_tools = ["archive_issue"]
+disabled_tools = ["archive-issue"]
 
-[tools.issues_create_issue]
+[tools.my-issues_create_issue]
 permission = "always"
 
-[tools.issues_update_issue]
+[tools.my-issues_update_issue]
 permission = "ask"
 
-[tools.issues_delete_issue]
+[tools.my-issues_delete_issue]
 permission = "never"
 
 [tools.bash]
@@ -133,23 +134,31 @@ permission = "always"
         bash: { permission: "ask" },
         "chauffeur-linear_create_issue": { permission: "always" },
         "chauffeur-linear_update_issue": { permission: "ask" },
+        "chauffeur-linear_delete_issue": { permission: "never" },
+        "chauffeur-linear_archive-issue": { permission: "never" },
       },
-      VIBE_DISABLED_TOOLS: ["web_fetch", "chauffeur-linear_delete_issue", "chauffeur-linear_archive_issue"],
+      VIBE_DISABLED_TOOLS: ["web_fetch", "chauffeur_linear_delete_issue", "chauffeur_linear_archive_issue"],
     });
   });
 
   test("is the last place's word on a tool: the folder's over theirs", async () => {
-    const config = `${OWN}\n[tools.issues_create_issue]\npermission = "ask"\n`;
-    const folder = `[tools.issues_create_issue]\npermission = "always"\n`;
+    const config = `${OWN}\n[tools.my-issues_create_issue]\npermission = "ask"\n`;
+    const folder = `[tools.my-issues_create_issue]\npermission = "always"\n`;
     expect(await told({ config, folder })).toMatchObject({ VIBE_TOOLS: { "chauffeur-linear_create_issue": { permission: "always" } } });
   });
 
-  test("keeps the tools they hide or show by pattern", async () => {
-    const config = `disabled_tools = ["issues_delete_*", "web_*"]\nenabled_tools = ["issues_get_*", "bash"]\n${OWN}`;
+  test("keeps the tools they hide or show by pattern or expression, where Vibe reads names as identifiers", async () => {
+    const config = `
+disabled_tools = [" My_Issues_delete_*", "web_*", " re:^(MY_ISSUES_archive|web)_.*$"]
+enabled_tools = ["my_issues_get_*", "bash", "re:^my_issues_list_.*", "re:^bash.*"]
+${OWN}`;
     expect(await told({ config })).toEqual({
       VIBE_MCP_SERVERS: OFF,
-      VIBE_DISABLED_TOOLS: ["chauffeur-linear_delete_*"],
-      VIBE_ENABLED_TOOLS: ["issues_get_*", "bash", "chauffeur-linear_get_*"],
+      VIBE_DISABLED_TOOLS: ["chauffeur_linear_delete_*", "re:^(chauffeur_linear_archive|web)_.*$"],
+      VIBE_ENABLED_TOOLS: [
+        ...["my_issues_get_*", "bash", "re:^my_issues_list_.*", "re:^bash.*"],
+        ...["chauffeur_linear_get_*", "re:^chauffeur_linear_list_.*"],
+      ],
     });
   });
 });
@@ -188,7 +197,7 @@ describe("a call of a connected tool", () => {
   });
 
   test("is not asked when the user allowed it always of their own server, in this chat", async () => {
-    const { session, host, acp } = await started({ always_allow: ["mcp__issues__create_issue"] }, { config: OWN });
+    const { session, host, acp } = await started({ always_allow: ["mcp__my_issues__create_issue"] }, { config: OWN });
     expect(await ask(acp)).toEqual(ALLOWED);
     expect(host.types()).not.toContain("permission_request");
     await session.stop();
