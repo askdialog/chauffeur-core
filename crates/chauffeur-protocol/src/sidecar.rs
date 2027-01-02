@@ -817,10 +817,31 @@ pub struct SourceClone {
     pub default_branch: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, TS, Clone)]
+#[ts(export)]
+pub struct SessionConnection {
+    pub id: String,
+    /// MCP server name, e.g. chauffeur-linear.
+    pub name: String,
+    pub url: String,
+    pub token: String,
+    pub replaces: Vec<String>,
+}
+
+impl std::fmt::Debug for SessionConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionConnection")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
 #[ts(export)]
 #[ts(optional_fields)]
 pub struct SessionStartParams {
+    #[serde(default)]
+    pub connections: Vec<SessionConnection>,
     pub chat_id: String,
     pub workspace_id: String,
     pub agent: AgentKind,

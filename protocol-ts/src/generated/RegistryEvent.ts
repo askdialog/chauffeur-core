@@ -13,10 +13,11 @@ import type { RoutineFindInfo } from "./RoutineFindInfo";
 import type { RoutineInfo } from "./RoutineInfo";
 import type { RoutineNotification } from "./RoutineNotification";
 import type { SectionInfo } from "./SectionInfo";
+import type { Tool } from "./Tool";
 import type { TransferInfo } from "./TransferInfo";
 import type { WorkspaceInfo } from "./WorkspaceInfo";
 
-export type RegistryEvent = { "type": "extensions_changed", extensions: Array<ExtensionInfo>, } | { "type": "workspace_upserted", workspace: WorkspaceInfo, } | { "type": "chat_upserted", chat: ChatInfo, } | { "type": "models_changed" } | { "type": "loadout_changed", entries: Array<LoadoutEntry>, } | { "type": "sections_changed", sections: Array<SectionInfo>, } | { "type": "routine_upserted", 
+export type RegistryEvent = { "type": "connections", tools: Array<Tool>, } | { "type": "extensions_changed", extensions: Array<ExtensionInfo>, } | { "type": "workspace_upserted", workspace: WorkspaceInfo, } | { "type": "chat_upserted", chat: ChatInfo, } | { "type": "models_changed" } | { "type": "loadout_changed", entries: Array<LoadoutEntry>, } | { "type": "sections_changed", sections: Array<SectionInfo>, } | { "type": "routine_upserted", 
 /**
  * The run version's completion policy evaluated when this event occurred.
  */

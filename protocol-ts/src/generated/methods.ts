@@ -101,6 +101,10 @@ import type { CommentsSendResult } from "./CommentsSendResult";
 import type { ConductorImportParams } from "./ConductorImportParams";
 import type { ConductorImportResult } from "./ConductorImportResult";
 import type { ConfigureChatParams } from "./ConfigureChatParams";
+import type { ConnectionLevelParams } from "./ConnectionLevelParams";
+import type { ConnectionLogin } from "./ConnectionLogin";
+import type { ConnectionParams } from "./ConnectionParams";
+import type { Connections } from "./Connections";
 import type { ContextCaptureParams } from "./ContextCaptureParams";
 import type { ContextCaptureResult } from "./ContextCaptureResult";
 import type { ContextCopyParams } from "./ContextCopyParams";
@@ -794,6 +798,11 @@ export type ClientMethods = {
   "workspace.seen": [WorkspaceParams, EmptyParams];
   "open.apps": [EmptyParams, OpenAppsResult];
   "workspace.open": [OpenParams, OpenResult];
+  "connections.list": [EmptyParams, Connections];
+  "connections.connect": [ConnectionLevelParams, ConnectionLogin];
+  "connections.cancel": [ConnectionParams, Connections];
+  "connections.set_level": [ConnectionLevelParams, Connections];
+  "connections.disconnect": [ConnectionParams, Connections];
   "slack.status": [EmptyParams, SlackStatus];
   "slack.login": [EmptyParams, SlackLogin];
   "slack.poll": [EmptyParams, SlackStatus];
@@ -1282,6 +1291,11 @@ export const METHOD_NAMES = [
   "workspace.seen",
   "open.apps",
   "workspace.open",
+  "connections.list",
+  "connections.connect",
+  "connections.cancel",
+  "connections.set_level",
+  "connections.disconnect",
   "slack.status",
   "slack.login",
   "slack.poll",

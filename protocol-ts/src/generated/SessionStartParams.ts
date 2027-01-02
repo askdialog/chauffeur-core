@@ -4,10 +4,11 @@ import type { AgentKind } from "./AgentKind";
 import type { Attachment } from "./Attachment";
 import type { AutomationGuard } from "./AutomationGuard";
 import type { PermissionMode } from "./PermissionMode";
+import type { SessionConnection } from "./SessionConnection";
 import type { SourceClone } from "./SourceClone";
 import type { UnattendedGuard } from "./UnattendedGuard";
 
-export type SessionStartParams = { chat_id: string, workspace_id: string, agent: AgentKind, 
+export type SessionStartParams = { connections: Array<SessionConnection>, chat_id: string, workspace_id: string, agent: AgentKind, 
 /**
  * The workspace folder.
  */

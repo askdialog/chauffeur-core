@@ -74,6 +74,7 @@ impl Event {
                 RegistryEvent::WorkspaceUpserted { workspace } => Some(&workspace.id),
                 RegistryEvent::ChatUpserted { chat } => Some(&chat.workspace_id),
                 RegistryEvent::ExtensionsChanged { .. }
+                | RegistryEvent::Connections { .. }
                 | RegistryEvent::ModelsChanged
                 | RegistryEvent::LoadoutChanged { .. }
                 | RegistryEvent::SectionsChanged { .. }
@@ -153,6 +154,9 @@ pub struct MemoryCulprit {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]
 pub enum RegistryEvent {
+    Connections {
+        tools: Vec<crate::client::Tool>,
+    },
     /// Activation changed on this machine; clients discard views of disabled extensions.
     ExtensionsChanged {
         extensions: Vec<crate::extensions::ExtensionInfo>,
