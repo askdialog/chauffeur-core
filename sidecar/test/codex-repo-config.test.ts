@@ -122,6 +122,22 @@ describe("the thread's overrides", () => {
     });
   });
 
+  test("a repo's server whose name has a dot, which Codex would split, is handed whole with Chauffeur's keys in its table", () => {
+    const repos = { mcp_servers: { "my.issues": { command: "x" }, playwright: { command: "y", env: { A: "1" } } }, model: "gpt-x" };
+    const own = { "mcp_servers.playwright.enabled": false, "mcp_servers.chauffeur-linear.url": "http://127.0.0.1:41000/linear", "hooks.state": {} };
+    expect(threadOverrides(repos, own)).toEqual({
+      mcp_servers: {
+        "my.issues": { command: "x" },
+        playwright: { command: "y", env: { A: "1" }, enabled: false },
+        "chauffeur-linear": { url: "http://127.0.0.1:41000/linear" },
+      },
+      "hooks.state": {},
+      model: "gpt-x",
+    });
+    // The repos' own table is only read: another thread is given it too.
+    expect(repos.mcp_servers.playwright).toEqual({ command: "y", env: { A: "1" } });
+  });
+
   test("without repo config, the overrides are Chauffeur's own", () => {
     expect(threadOverrides({}, { "hooks.state": {} })).toEqual({ "hooks.state": {} });
   });
