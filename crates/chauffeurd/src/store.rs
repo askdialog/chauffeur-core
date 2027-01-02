@@ -2344,6 +2344,23 @@ impl Store {
             .unwrap_or_default())
     }
 
+    /// Switch threads and keep the history the new thread reads in the same write.
+    pub fn session_started(&self, chat: &ChatInfo, parent: Option<&str>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE chats SET agent_session_id = ?2, model = COALESCE(model, ?3),
+                    fork_sessions = CASE
+                        WHEN ?4 IS NULL OR EXISTS (SELECT 1 FROM json_each(fork_sessions) WHERE value = ?4)
+                        THEN fork_sessions
+                        ELSE json_insert(COALESCE(fork_sessions, '[]'), '$[#]', ?4)
+                    END
+                 WHERE id = ?1",
+                params![chat.id, chat.agent_session_id, chat.model, parent],
+            )
+        })?;
+        Ok(())
+    }
+
     /// Stores a chat's settings and status; its title and whether it is closed have their own
     /// setters, so that a copy read earlier cannot undo a rename or a close.
     pub fn update_chat(&self, chat: &ChatInfo) -> Result<()> {

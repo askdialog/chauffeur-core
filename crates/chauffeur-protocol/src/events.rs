@@ -592,6 +592,10 @@ pub enum ChatEvent {
         messages: Vec<QueuedMessage>,
     },
     SessionStarted {
+        /// The previous session when the new thread still reads its history from it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        forked_from_session_id: Option<String>,
         agent_session_id: String,
         model: Option<String>,
     },

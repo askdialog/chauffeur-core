@@ -4281,6 +4281,7 @@ async fn a_start_cut_by_a_restart_leaves_the_message_to_the_user_rather_than_res
     let ws = new_workspace(d, "cut").await;
     let chat = new_chat(d, &ws).await.id;
     let started = ChatEvent::SessionStarted {
+        forked_from_session_id: None,
         agent_session_id: "s-1".into(),
         model: None,
     };
@@ -4384,6 +4385,7 @@ async fn another_agent_is_given_as_messages_what_the_one_before_it_did_not_get()
     let chat = new_chat(d, &ws).await.id;
     d.chats.send(&chat, "Remember APPLE-42").await.unwrap();
     let started = ChatEvent::SessionStarted {
+        forked_from_session_id: None,
         agent_session_id: "s-1".into(),
         model: None,
     };
@@ -5398,6 +5400,7 @@ async fn a_reactivated_exploration_s_chats_are_told_once_what_moved_since_the_ar
         d.chats.on_event(
             chat,
             ChatEvent::SessionStarted {
+                forked_from_session_id: None,
                 agent_session_id: format!("s-{chat}"),
                 model: None,
             },
@@ -7305,6 +7308,7 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
         d.chats.on_event(
             id,
             ChatEvent::SessionStarted {
+                forked_from_session_id: None,
                 agent_session_id: session.into(),
                 model: None,
             },
@@ -7527,6 +7531,7 @@ async fn a_daemon_stopped_while_it_resumes_a_turn_leaves_it_to_the_next_one() {
     d.chats.on_event(
         &chat.id,
         ChatEvent::SessionStarted {
+            forked_from_session_id: None,
             agent_session_id: "s-work".into(),
             model: None,
         },
@@ -7605,6 +7610,7 @@ fn asks_which_database(d: &Daemon, chat: &str) {
     };
     let events = [
         ChatEvent::SessionStarted {
+            forked_from_session_id: None,
             agent_session_id: format!("s-{chat}"),
             model: None,
         },
@@ -8073,6 +8079,7 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
     d.chats.on_event(
         &chat.id,
         ChatEvent::SessionStarted {
+            forked_from_session_id: None,
             agent_session_id: "s-fail".into(),
             model: None,
         },
@@ -8318,6 +8325,7 @@ async fn a_slide_comment_is_answered_by_the_turn_that_was_done_with_it() {
     // The chat's first turn fails: the one Chauffeur resumes for it answers.
     asks().await;
     let started = ChatEvent::SessionStarted {
+        forked_from_session_id: None,
         agent_session_id: "s-pitch".into(),
         model: None,
     };
@@ -8706,6 +8714,7 @@ done
     d.chats.on_event(
         &chat.id,
         ChatEvent::SessionStarted {
+            forked_from_session_id: None,
             agent_session_id: "sess-1".into(),
             model: None,
         },
@@ -13437,6 +13446,48 @@ async fn an_agent_adds_a_repo_once_the_user_said_yes_and_the_chats_take_it_in() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_codex_chat_keeps_each_history_source_once_and_skips_an_empty_thread() {
+    let f = fixture(49551);
+    let d = &f.daemon;
+    let chat = d
+        .chats
+        .create(CreateChatParams {
+            workspace: new_workspace(d, "held").await,
+            agent: Some(AgentKind::Codex),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let start = |id: &str, parent: Option<&str>| {
+        d.chats.on_event(
+            &chat.id,
+            ChatEvent::SessionStarted {
+                agent_session_id: id.into(),
+                forked_from_session_id: parent.map(str::to_owned),
+                model: None,
+            },
+        );
+    };
+    start("empty", None);
+    start("original", None);
+    start("copy", Some("original"));
+    start("copy", Some("original"));
+    start("next", Some("copy"));
+    assert_eq!(
+        d.store.chat_fork_sessions(&chat.id).unwrap(),
+        ["original", "copy"]
+    );
+    assert_eq!(
+        d.chats
+            .resolve(&chat.id)
+            .unwrap()
+            .agent_session_id
+            .as_deref(),
+        Some("next")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_chat_is_forked_into_a_new_tab_with_its_conversation() {
     use chauffeur_protocol::client::SubagentMessagesParams;
     use chauffeur_protocol::events::{ChatEvent, TaskKind, TaskStatus};
@@ -13508,6 +13559,7 @@ async fn a_chat_is_forked_into_a_new_tab_with_its_conversation() {
     d.chats.on_event(
         &source.id,
         ChatEvent::SessionStarted {
+            forked_from_session_id: None,
             agent_session_id: "s-a".into(),
             model: Some("claude-opus-5-5".into()),
         },
@@ -13756,6 +13808,7 @@ async fn a_chat_is_forked_from_one_of_its_turns() {
     d.chats.on_event(
         &source.id,
         ChatEvent::SessionStarted {
+            forked_from_session_id: None,
             agent_session_id: "s-a".into(),
             model: None,
         },
@@ -13907,6 +13960,7 @@ async fn a_confirmed_provider_switch_keeps_the_chat_and_hands_over_context_in_bo
         d.chats.on_event(
             &chat.id,
             ChatEvent::SessionStarted {
+                forked_from_session_id: None,
                 agent_session_id: session.into(),
                 model: None,
             },
@@ -14080,6 +14134,7 @@ async fn a_chat_forked_into_the_other_agent_hands_it_the_conversation_as_text() 
     d.chats.on_event(
         &source.id,
         ChatEvent::SessionStarted {
+            forked_from_session_id: None,
             agent_session_id: "s-a".into(),
             model: None,
         },
@@ -14189,6 +14244,7 @@ async fn a_chat_forked_into_the_other_agent_hands_it_the_conversation_as_text() 
     d.chats.on_event(
         &fork.id,
         ChatEvent::SessionStarted {
+            forked_from_session_id: None,
             agent_session_id: "c-1".into(),
             model: None,
         },
@@ -15762,6 +15818,7 @@ async fn a_restart_brings_the_answers_owed_and_closes_the_delegated_chats_left_o
     let parent = new_chat(&daemon, &ws.id).await.id;
     let session = |d: &Daemon, chat: &str| {
         let started = ChatEvent::SessionStarted {
+            forked_from_session_id: None,
             agent_session_id: format!("s-{chat}"),
             model: None,
         };
@@ -30138,6 +30195,7 @@ async fn at_work(d: &Arc<Daemon>, routine: &str) -> String {
 
 fn works(d: &Daemon, chat: &str) {
     let started = ChatEvent::SessionStarted {
+        forked_from_session_id: None,
         agent_session_id: format!("session-of-{chat}"),
         model: None,
     };
@@ -31584,6 +31642,7 @@ async fn only_a_run_that_did_nothing_is_started_again() {
     // What an agent says of its own failure is no answer. Nothing else resumes it meanwhile.
     let fresh = run().await;
     let session = ChatEvent::SessionStarted {
+        forked_from_session_id: None,
         agent_session_id: format!("session-of-{fresh}"),
         model: None,
     };

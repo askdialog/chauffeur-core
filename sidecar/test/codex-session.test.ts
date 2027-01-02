@@ -56,6 +56,7 @@ async function started(params: Partial<SessionStartParams> = {}, options: {
       return "hook" in options ? options.hook : HOOK;
     },
     initTimeoutMs: 500,
+    writerRetryDelaysMs: [0, 0],
     ...(options.modelCatalogTimeoutMs === undefined ? {} : { modelCatalogTimeoutMs: options.modelCatalogTimeoutMs }),
     newRequestId: () => `req-${++ids}`,
   });
@@ -372,7 +373,65 @@ describe("starting", () => {
     // A new thread: the board's tools, and the paragraph with them.
     expect(server.sent("thread/start")[0]).toMatchObject({ dynamicTools: codexChauffeurTools({ runCommand: true }), developerInstructions: `${BOARD_NOTE}\n\n${SANDBOX_NOTE}` });
     expect(result.agent_session_id).not.toBe("thread-old");
+    expect(host.events[0]).not.toHaveProperty("forked_from_session_id");
     expect(host.events[0]).toMatchObject({ type: "session_started", agent_session_id: result.agent_session_id });
+  });
+
+  const held = new RpcError(ErrorCode.INVALID_REQUEST, "thread thread-old already has an active writer");
+
+  test("a writer that lets go during startup leaves the chat on its original thread", async () => {
+    const prepare = (s: FakeAppServer) => {
+      s.handlers["thread/resume"] = () => {
+        delete s.handlers["thread/resume"];
+        throw held;
+      };
+    };
+    const { server, result, host } = await started({ resume_session_id: "thread-old" }, { prepare });
+    expect(server.sent("thread/resume")).toHaveLength(2);
+    expect(server.sent("thread/fork")).toHaveLength(0);
+    expect(result.agent_session_id).toBe("thread-old");
+    expect(host.events[0]).not.toHaveProperty("forked_from_session_id");
+    expect(host.events.filter((e) => e.type === "notice")).toHaveLength(0);
+  });
+
+  test("a thread still open elsewhere continues in a copy with the same settings and one notice", async () => {
+    const prepare = (s: FakeAppServer) => {
+      s.models = [{ model: "gpt-6-luna" }];
+      s.handlers["thread/resume"] = () => { throw held; };
+    };
+    const { server, result, host } = await started(
+      { resume_session_id: "thread-old", prompt: "go on", fast: true, model: "gpt-6-luna", append_system_prompt: "Keep it short" },
+      { prepare },
+    );
+    await flush();
+    const [params] = server.sent("thread/resume");
+    expect(server.sent("thread/resume")).toEqual([params, params, params]);
+    expect(server.sent("thread/fork")).toEqual([params]);
+    expect(server.sent("thread/start")).toHaveLength(0);
+    expect(result.agent_session_id).toBe("thread-old-fork");
+    expect(host.events[0]).toMatchObject({ type: "session_started", agent_session_id: "thread-old-fork", forked_from_session_id: "thread-old" });
+    expect(host.events.filter((e) => e.type === "notice")).toEqual([
+      { type: "notice", level: "info", message: expect.stringContaining("copy") },
+    ]);
+    expect(server.sent("turn/start")).toMatchObject([{ threadId: "thread-old-fork" }]);
+  });
+
+  test("a different error during a writer retry still fails the start", async () => {
+    const prepare = (s: FakeAppServer) => {
+      s.handlers["thread/resume"] = () => {
+        s.handlers["thread/resume"] = () => { throw new Error("cannot read history"); };
+        throw held;
+      };
+    };
+    await expect(started({ resume_session_id: "thread-old" }, { prepare })).rejects.toThrow("cannot read history");
+  });
+
+  test("a refused copy fails startup without starting an empty thread", async () => {
+    const prepare = (s: FakeAppServer) => {
+      s.handlers["thread/resume"] = () => { throw held; };
+      s.handlers["thread/fork"] = () => { throw new Error("could not copy history"); };
+    };
+    await expect(started({ resume_session_id: "thread-old" }, { prepare })).rejects.toThrow("could not copy history");
   });
 
   test("any other failure to resume a thread fails the start", async () => {
