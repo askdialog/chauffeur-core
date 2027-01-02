@@ -312,7 +312,13 @@ async fn take_in(
         let recent = is_recent(read.published_at);
         let sure = !recent || !unsure.contains(&release);
         let Some(outcome) = outcome(read, Utc::now()) else {
-            if !prs.iter().any(|(_, by)| by.failed)
+            // During the startup grace period even an empty list has no outcome yet.
+            let running = read
+                .runs
+                .as_ref()
+                .is_some_and(|runs| runs.iter().any(|run| run.conclusion.is_none()));
+            if running
+                && !prs.iter().any(|(_, by)| by.failed)
                 && let Err(error) = note_publication(d, to, read, &prs)
             {
                 tracing::warn!(%error, workspace = to.id, "could not record a release in progress");

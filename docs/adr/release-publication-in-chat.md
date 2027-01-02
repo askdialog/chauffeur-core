@@ -9,7 +9,7 @@ A release can take minutes to deploy. Starting a turn at publication would cost 
 
 ## Decision
 
-Asked by the product owner on 2027-01-02. While the deployment is pending, show one quiet line linking to the release in each eligible chat, including the parent's. Skip the publisher as for the final message. Leave unread status, notifications and workspace order alone.
+Asked by the product owner on 2027-01-02. Once GitHub reports a workflow run for the release without a conclusion, show one quiet line linking to the release in each eligible chat, including the parent's. Skip the publisher as for the final message. Leave unread status, notifications and workspace order alone.
 
 ## Consequences
 

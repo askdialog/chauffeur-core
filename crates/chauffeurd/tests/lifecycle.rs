@@ -10550,7 +10550,15 @@ async fn a_release_that_holds_merged_pull_requests_is_told_once_what_it_started_
 
     // The next one holds both: its end is waited for, whatever GitHub leaves unsaid meanwhile, and
     // though a release of another branch becomes the latest.
-    released("1.1.0", &[7, 8], under_way.clone());
+    released("1.1.0", &[7, 8], json!([]));
+    let just_now = chrono::Utc::now().to_rfc3339();
+    let mut releases = github.borrow()["releases"].clone();
+    releases["1.1.0"]["at"] = json!(just_now);
+    says("releases", releases.clone());
+    assert!(look().await);
+    assert_eq!(publications(), [0, 0, 0], "no run has started yet");
+    releases["1.1.0"]["runs"] = under_way.clone();
+    says("releases", releases);
     d.store.set_workspace_seen(&seven.id).unwrap();
     let before = prompts();
     let activity = || d.store.chat_last_event_at(&chats[0]).unwrap();
@@ -10578,7 +10586,7 @@ async fn a_release_that_holds_merged_pull_requests_is_told_once_what_it_started_
     drop(restarted);
     d.chats.send(&chats[0], "any news?").await.unwrap();
     let context = format!(
-        "Chauffeur: Release 1.1.0 of repo-a was published at {at} with #7. Its deployment was under way then. Chauffeur will tell you when it ends."
+        "Chauffeur: Release 1.1.0 of repo-a was published at {just_now} with #7. Its deployment was under way then. Chauffeur will tell you when it ends."
     );
     assert!(
         prompts()
@@ -10689,6 +10697,9 @@ async fn a_release_that_holds_merged_pull_requests_is_told_once_what_it_started_
             .append_event(&ts, Some(ws), Some(chat), false, &logged)
             .unwrap();
     }
+    released("1.3.0", &[7, 8], json!(null));
+    assert!(look().await);
+    assert_eq!(publications(), [1, 1, 1], "GitHub did not report any runs");
     released("1.3.0", &[7, 8], under_way);
     assert!(look().await);
     assert_eq!(publications(), [1, 2, 2], "no line for the publisher");
