@@ -1,4 +1,4 @@
-import { expect } from "bun:test";
+import { expect, setSystemTime } from "bun:test";
 import type { ChatInfo, DailyReviewSettings, ReviewsInfo, RoutineFindInfo, RoutineInfo, WaitResult } from "@chauffeur/protocol";
 import { act } from "react";
 import { automationDaemon, chatOf, routineOf, workspaceOf } from "@/test/automationDaemon";
@@ -18,6 +18,8 @@ const reviews = (open: number) => ({ counted_week: "2026-12-20", next_weekly: ne
 const said = (last_text: string, chat: ChatInfo) => ({ last_text, open_requests: [], chats: [chat] }) as unknown as WaitResult;
 
 domTest("the list says when each one runs, what its last run gave, and when the next one is", import.meta.path, async ({ render, until }) => {
+  // The day before one, its row says "Tomorrow" instead of its date.
+  setSystemTime(new Date(2026, 11, 28, 9));
   const daemon: Record<string, ChatInfo> = {
     d: chatOf("d", "Digest-ws"),
     t: chatOf("t", "Triage-ws", { status: "needs_input" }),
@@ -219,6 +221,8 @@ domTest("the switch turns an automation on and off, and says why it could not", 
 });
 
 domTest("the weekly review says what is left to decide, and its switch is the one of Settings", import.meta.path, async ({ render, until }) => {
+  // The day before one, its row says "Tomorrow" instead of its date.
+  setSystemTime(new Date(2026, 11, 28, 9));
   let setting = { ...review, enabled: false };
   const { asked, useApp } = await automationDaemon({
     state: { dailyReview: setting },
