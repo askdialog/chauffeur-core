@@ -9,6 +9,7 @@
 import type { CommentAuthor, EventEnvelope, FromGuest, Mention, ShareComment, SharedChat, Suggestion, ToGuest, WorkspaceShareSnapshot } from "@chauffeur/protocol";
 import { AtSign, FileText, LogOut, MessageSquarePlus, PenTool, Trash2, Users } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { receipt } from "./guestDraft";
 import { groupActivity } from "@/lib/chat";
 import { commentParam, newMentions } from "@/lib/mentions";
 import { errorMessage } from "@/lib/rpc";
@@ -81,6 +82,7 @@ function OpenWorkspace({
   });
   const [target, setTarget] = useState<string | null>(() => linked?.comment ?? null);
   const [peopleOpen, setPeopleOpen] = useState(false);
+  const pending = useRef<((update?: ToGuest) => void) | null>(null);
   const socket = useRef<WebSocket | null>(null);
   const snapshot = state.snapshot;
   const [, tick] = useState(0);
@@ -115,6 +117,7 @@ function OpenWorkspace({
         } catch {
           return;
         }
+        pending.current?.(message);
         if (message.type === "comments") {
           const named = newMentions(stateRef.current.snapshot.comments, message.comments, me.email);
           if (named[0]) setNotice(`${named[0].author.name} mentioned you`);
@@ -126,6 +129,7 @@ function OpenWorkspace({
         } else setState((current) => reduceGuest(current, message));
       };
       ws.onclose = () => {
+        pending.current?.();
         setConnected(false);
         socket.current = null;
         if (closed) return;
@@ -179,15 +183,34 @@ function OpenWorkspace({
   }, [peopleOpen]);
 
   /** `quiet`: no notice when not connected (a thread seen is said again when it shows next). */
-  const say = useCallback((message: FromGuest, quiet = false): boolean => {
+  const say = useCallback((message: FromGuest, quiet = false): boolean | Promise<boolean> => {
     const ws = socket.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       if (!quiet) setNotice("Not connected to the share: nothing was sent. It reconnects on its own.");
       return false;
     }
+    if (message.type === "comment" || message.type === "suggest") {
+      if (pending.current) {
+        setNotice("Wait for the previous message to arrive.");
+        return false;
+      }
+      const read = receipt(message, stateRef.current.snapshot, me.email);
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => pending.current?.(), 30_000);
+        pending.current = (update) => {
+          const saved = update ? read(update) : false;
+          if (saved === undefined) return;
+          clearTimeout(timer);
+          pending.current = null;
+          if (!update) setNotice("Could not confirm delivery. Check the discussion before trying again.");
+          resolve(saved);
+        };
+        ws.send(JSON.stringify(message));
+      });
+    }
     ws.send(JSON.stringify(message));
     return true;
-  }, []);
+  }, [me.email]);
   const markSeen = useCallback(
     (thread: string) => {
       if (say({ type: "seen", thread }, true)) setState((current) => seeThread(current, thread));
@@ -398,7 +421,7 @@ function ChatPane({
   canSuggest: boolean;
   suggestions: Suggestion[];
   comments: ShareComment[];
-  say: (message: FromGuest) => boolean;
+  say: (message: FromGuest) => boolean | Promise<boolean>;
   mentionSetup: MentionSetup;
   /** The threads of this chat that mention the reader unseen. */
   unread: readonly string[] | undefined;
@@ -553,12 +576,12 @@ function SuggestionsList({ suggestions, me, onDelete }: { suggestions: Suggestio
 }
 
 /** A guest who can suggest writes to the owner here: nothing reaches the agent unless they send it. */
-function SuggestBox({ chat, onSuggest }: { chat: SharedChat; onSuggest: (text: string) => boolean }) {
+function SuggestBox({ chat, onSuggest }: { chat: SharedChat; onSuggest: (text: string) => boolean | Promise<boolean> }) {
   const [text, setText] = useState("");
-  const submit = () => {
+  const submit = async () => {
     const value = text.trim();
     if (!value || value.length > SUGGESTION_MAX) return;
-    if (onSuggest(value)) setText("");
+    if (await onSuggest(value)) setText((current) => current === text ? "" : current);
   };
   return (
     <div className="shrink-0 px-5 pb-3 pt-1">
