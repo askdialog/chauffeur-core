@@ -152,12 +152,15 @@ domTest("while the user writes, Escape gives their message back from a child's q
   expect(answers).toEqual([{ chat: "main", request_id: "q-main", response: { type: "answer", answers: { "Which page?": "Yes" } } }]);
 });
 
-domTest("a question that interrupts a message is left backwards at once, and a digit answers it only once they are back in it", file, async ({ render }) => {
+domTest("a question that interrupts a message is left backwards at once, and a digit answers it only once they are back in it", file, async ({ render, until }) => {
   const { answers, ask, press, prompt, type } = await conversation(render);
   const inIt = () => document.activeElement === prompt();
   await type("Fix the ");
   await ask(question("q-main", "Which page?"));
   wait();
+  // Virtuoso removes the Top button once it measures the short thread. Shift+Tab
+  // would otherwise land on it and lose focus as it disappears.
+  await until(() => !document.querySelector('button[title^="The first message"]'));
   expect(inIt()).toBe(true);
   await pressTab(true);
   await press("1");

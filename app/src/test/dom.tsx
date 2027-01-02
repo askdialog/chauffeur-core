@@ -60,9 +60,10 @@ async function withDom(run: (dom: DomTest) => Promise<void>) {
         });
       },
       until: async (check) => {
-        const deadline = Date.now() + 3000;
+        // Not Date: a test may hold that clock, and would then wait for ever.
+        const deadline = performance.now() + 3000;
         while (!check()) {
-          if (Date.now() > deadline) throw new Error(`UI did not reach the expected state: ${document.body.textContent}`);
+          if (performance.now() > deadline) throw new Error(`UI did not reach the expected state: ${document.body.textContent}`);
           await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
         }
       },
