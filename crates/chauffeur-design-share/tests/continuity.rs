@@ -309,6 +309,7 @@ async fn old_cookies_and_pending_sign_in_links_after_a_sign_out() {
         .send()
         .await
         .unwrap();
+    common::wait_for_mail(&s.sent, 1).await;
     let mail = s.sent().pop().unwrap();
     let at = mail.text.find("#sign-in=").unwrap() + "#sign-in=".len();
     let token: String = mail.text[at..]
@@ -720,3 +721,4 @@ async fn a_comment_refusal_reaches_both_writers() {
             .contains("full")
     );
 }
+mod common;

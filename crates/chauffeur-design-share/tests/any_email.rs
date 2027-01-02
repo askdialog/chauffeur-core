@@ -278,6 +278,7 @@ async fn a_sign_in_link_goes_to_an_invitee_only_signs_in_once_and_never_into_a_t
             "If this address was invited, a link is on its way."
         );
     }
+    common::wait_for_mail(&s.sent, 1).await;
     let mut sent = s.sent();
     assert_eq!(sent.len(), 1);
     let link = sent.pop().unwrap();
@@ -319,6 +320,7 @@ async fn a_sign_in_link_goes_to_an_invitee_only_signs_in_once_and_never_into_a_t
         .unwrap();
     s.sent();
     s.ask_link(&share.id, "dan@acme.com").await;
+    common::wait_for_mail(&s.sent, 1).await;
     let dan = cookie_of(&s.use_link(&token_in(&s.sent()[0])).await);
     assert_eq!(s.snapshot(&share.id, &dan).await, 200, "named");
     assert_eq!(s.snapshot(&team_only.id, &dan).await, 403, "no team");
@@ -340,6 +342,7 @@ async fn an_address_gets_five_sign_in_links_an_hour_at_most() {
             202
         );
     }
+    common::wait_for_mail(&s.sent, 5).await;
     assert_eq!(s.sent().len(), 5);
     assert_eq!(s.ask_link(&share.id, "not an address").await.status(), 400);
 }
@@ -571,6 +574,7 @@ async fn a_session_made_on_one_host_of_the_cookie_domain_serves_the_others() {
 
     // A sign-in link, used on the workspace host: the same.
     s.ask_link(&share.id, "bob@nogoogle.org").await;
+    common::wait_for_mail(&s.sent, 1).await;
     let linked = s
         .http
         .post(format!("{}/v1/session/link", s.base))
@@ -635,6 +639,7 @@ async fn an_email_sign_in_preserves_the_mobile_pkce_continuation_and_exact_revie
         .await
         .unwrap();
     assert_eq!(asked.status(), 202);
+    common::wait_for_mail(&s.sent, 1).await;
     let sent = s.sent();
     assert_eq!(sent.len(), 1);
     let link = sent[0]
@@ -964,6 +969,7 @@ async fn a_lower_daily_invitation_limit_applies_to_one_outside_owner_only() {
             .status()
             .is_success()
     );
+    common::wait_for_mail(&s.sent, 1).await;
     assert_eq!(s.sent().len(), 1);
     for _ in 1..30 {
         s.service
@@ -1071,6 +1077,7 @@ async fn mail_links_follow_account_changes() {
     };
     s.sent();
     s.ask_link(&share.id, email).await;
+    common::wait_for_mail(&s.sent, 1).await;
     let token = token_in(&s.sent()[0]);
     admin("block");
     s.ask_link(&share.id, email).await;
@@ -1078,6 +1085,7 @@ async fn mail_links_follow_account_changes() {
     admin("unblock");
     assert_eq!(s.use_link(&token).await.status(), 401);
     s.ask_link(&share.id, email).await;
+    common::wait_for_mail(&s.sent, 1).await;
     let fresh = s.use_link(&token_in(&s.sent()[0])).await;
     assert_eq!(s.snapshot(&share.id, &cookie_of(&fresh)).await, 200);
     admin("block");
@@ -1109,3 +1117,4 @@ async fn previews_use_the_shared_allowance() {
         assert_eq!(s.service.store.bytes(&share.id).unwrap(), 8);
     }
 }
+mod common;

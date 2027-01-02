@@ -130,6 +130,7 @@ async fn a_document_opened_from_the_phone_signs_in_on_the_designs_address() {
         )
         .await;
         let link = format!("{address}/s/{}", share.id);
+        common::wait_for_mail(&s.sent, 1).await;
         assert!(s.sent.lock().unwrap()[0].text.contains(&link), "{link}");
         s.sent();
     }
@@ -222,3 +223,4 @@ async fn a_workspace_share_writes_to_new_guests_only_naming_their_role() {
         )]
     );
 }
+mod common;

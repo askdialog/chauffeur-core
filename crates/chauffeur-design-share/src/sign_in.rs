@@ -49,18 +49,7 @@ fn address(email: &str) -> Result<String, Reject> {
 }
 
 impl Service {
-    /// E-mails a sign-in link to `email` for the share at `page`, unless the address is blocked
-    /// or had its share of links this hour.
-    fn send_sign_in_link(
-        &self,
-        email: &str,
-        owner: &CommentAuthor,
-        title: &str,
-        page: &str,
-        invited: bool,
-    ) -> Result<(), Reject> {
-        let _counting = self.mail_count.lock().unwrap();
-        let now = now_ms();
+    fn link_budget(&self, owner: &CommentAuthor, now: u64) -> Result<(), Reject> {
         let day = now.saturating_sub(crate::DAY_MS);
         if !self.member(&owner.email)
             && (self
@@ -79,6 +68,22 @@ impl Service {
                 "The daily limit for sign-in links has been reached. Try again tomorrow.".into(),
             ));
         }
+        Ok(())
+    }
+
+    /// E-mails a sign-in link to `email` for the share at `page`, unless the address is blocked
+    /// or had its share of links this hour.
+    fn send_sign_in_link(
+        &self,
+        email: &str,
+        owner: &CommentAuthor,
+        title: &str,
+        page: &str,
+        invited: bool,
+    ) -> Result<(), Reject> {
+        let _counting = self.mail_count.lock().unwrap();
+        let now = now_ms();
+        self.link_budget(owner, now)?;
         if !invited {
             return Ok(());
         }
@@ -114,11 +119,36 @@ impl Service {
     }
 }
 
-fn on_its_way() -> (StatusCode, Json<serde_json::Value>) {
+/// Keep the same response for every address. The response owns the work until
+/// the transport has consumed its bytes. Check the budget again under the mail lock.
+struct Answer {
+    bytes: Vec<u8>,
+    after: Option<Box<dyn FnOnce() + Send>>,
+}
+impl AsRef<[u8]> for Answer {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+impl Drop for Answer {
+    fn drop(&mut self) {
+        if let Some(after) = self.after.take() {
+            tokio::spawn(async move { after() });
+        }
+    }
+}
+
+fn on_its_way(after: impl FnOnce() + Send + 'static) -> Response {
+    let answer = Answer {
+        bytes: serde_json::to_vec(&serde_json::json!({ "message": ON_ITS_WAY })).unwrap(),
+        after: Some(Box::new(after)),
+    };
     (
         StatusCode::ACCEPTED,
-        Json(serde_json::json!({ "message": ON_ITS_WAY })),
+        [(header::CONTENT_TYPE, "application/json")],
+        axum::body::Bytes::from_owner(answer),
     )
+        .into_response()
 }
 
 pub(crate) async fn design_about(
@@ -161,7 +191,7 @@ pub(crate) async fn design_link(
     State(service): State<Arc<Service>>,
     UrlPath(id): UrlPath<String>,
     Json(params): Json<DesignLinkParams>,
-) -> Result<(StatusCode, Json<serde_json::Value>), Reject> {
+) -> Result<Response, Reject> {
     let email = address(&params.email)?;
     let target_query = crate::mobile::email_query(
         params.screen.as_deref(),
@@ -177,36 +207,52 @@ pub(crate) async fn design_link(
             None => service.share_url(&share),
         };
         let page = format!("{page}{target_query}");
-        service.send_sign_in_link(
-            &email,
-            &share.owner,
-            &share.title,
-            &page,
-            share.named(&email),
-        )?;
+        service.link_budget(&share.owner, now_ms())?;
+        return Ok(on_its_way(move || {
+            if service
+                .send_sign_in_link(
+                    &email,
+                    &share.owner,
+                    &share.title,
+                    &page,
+                    share.named(&email),
+                )
+                .is_err()
+            {
+                tracing::warn!("Could not prepare a sign-in link");
+            }
+        }));
     }
-    Ok(on_its_way())
+    Ok(on_its_way(|| {}))
 }
 
 pub(crate) async fn workspace_link(
     State(service): State<Arc<Service>>,
     UrlPath(id): UrlPath<String>,
     Json(params): Json<SignInLinkParams>,
-) -> Result<(StatusCode, Json<serde_json::Value>), Reject> {
+) -> Result<Response, Reject> {
     let email = address(&params.email)?;
     if let Ok(share) = service.workspace_share(&id)
         && !share.stopped()
     {
         let page = format!("{}/w/{}", service.workspace_url(), share.id);
-        service.send_sign_in_link(
-            &email,
-            &share.owner,
-            &share.title,
-            &page,
-            share.guests.iter().any(|g| g.email == email),
-        )?;
+        service.link_budget(&share.owner, now_ms())?;
+        return Ok(on_its_way(move || {
+            if service
+                .send_sign_in_link(
+                    &email,
+                    &share.owner,
+                    &share.title,
+                    &page,
+                    share.guests.iter().any(|g| g.email == email),
+                )
+                .is_err()
+            {
+                tracing::warn!("Could not prepare a sign-in link");
+            }
+        }));
     }
-    Ok(on_its_way())
+    Ok(on_its_way(|| {}))
 }
 
 /// `POST /v1/session/link`: a sign-in link's token, once and while it is fresh, for a session of
@@ -332,4 +378,23 @@ pub(crate) async fn stop_emails(
             escape(&to)
         ),
     )
+}
+
+#[tokio::test]
+async fn delivery_waits_for_the_answer() {
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let response = on_its_way(move || {
+        let _ = tx.send(());
+    });
+    tokio::task::yield_now().await;
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    drop(
+        axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap(),
+    );
+    rx.await.unwrap();
 }
