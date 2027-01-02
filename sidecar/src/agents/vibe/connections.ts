@@ -23,6 +23,9 @@ interface VibeConfigContext {
   cwd: string;
 }
 
+/** What of their entry the one in its place has as well, or was for their sign-in. */
+const KEPT = /^(disabled|disabled_tools|startup_timeout_sec|api_key_\w+|client_\w+|redirect_port)$/;
+
 /** An entry of Vibe's `mcp_servers` or `connectors`. */
 type Entry = Record<string, unknown> & { name: string };
 
@@ -37,7 +40,7 @@ export function vibeConnections(params: SessionStartParams, context: VibeConfigC
     const own = servers.filter((server) => server.disabled !== true && reaches(connection, server));
     const account = connectors.filter(({ name, disabled }) => disabled !== true && name.toLowerCase() === connection.id);
     const theirs: Theirs[] = [
-      ...own.map((server) => ({ name: server.name, unlike: unlike(server) })),
+      ...own.map((server) => ({ name: server.name, unlike: unlike(connection, server) })),
       ...account.map(() => ({ unlike: "it is a connector of their Mistral account, whose tools go by names no server has" })),
     ];
     const others = servers.filter((server) => !own.includes(server)).map((server) => server.name);
@@ -53,24 +56,21 @@ export function vibeConnections(params: SessionStartParams, context: VibeConfigC
 }
 
 /** Why Chauffeur's would not be this server of theirs to the letter. */
-function unlike(server: Entry): string | undefined {
+function unlike(connection: SessionConnection, { auth, ...server }: Entry): string | undefined {
   // Vibe merges by the name as written, then writes it its way: it would refuse to start on two that became one.
   if (!/^[A-Za-z0-9]([\w-]*[A-Za-z0-9])?$/.test(server.name)) return "Vibe writes its name in another way";
-  // A server given to a session has none of these.
-  const more = ["prompt", "sampling_enabled", "tool_timeout_sec"].filter((key) => server[key]);
-  return more.length > 0 ? `it sets ${more.join(" and ")}` : limitOf(server);
+  // How they sign in is in a table of its own, or beside the rest.
+  return limitOf(connection, { ...server, ...Object(auth) }, KEPT);
 }
 
-/** The connection a call is for and its tool, by the name Vibe gives that. */
-export function connectedTool({ named }: VibeConnections, call: string): { connection: SessionConnection; tool: string } | undefined {
-  for (const [name, connection] of named) {
-    const start = `mcp__${identifier(name)}__`;
-    if (call.startsWith(start)) return { connection, tool: call.slice(start.length) };
-  }
-  return undefined;
+/** The connection a call is for and its tool, by the title Vibe gives that (`mcp_my_linear.create_issue`): where a dot parts the two, no name can be the start of another. */
+export function connectedTool({ named }: VibeConnections, title: string | null): { connection: SessionConnection; tool: string } | undefined {
+  const [, server, tool] = /^mcp_(\w+)\.(.+)$/.exec(title ?? "") ?? [];
+  const connection = [...named].find(([name]) => identifier(name) === server)?.[1];
+  return connection && tool ? { connection, tool } : undefined;
 }
 
-/** A name as Vibe writes it in a tool call: `mcp_my_linear.create_issue`. */
+/** A name as Vibe writes it in a call. */
 const identifier = (name: string): string => name.replace(/\W/g, "_");
 
 /** The servers or connectors Vibe has: the user's file, the folder's, their environment's. Of two by one name, the last place's replaces the other. */

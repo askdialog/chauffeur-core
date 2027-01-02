@@ -10,9 +10,12 @@ import type { Logger } from "../../log.ts";
 import type { SessionConnection, SessionStartParams } from "../../protocol.ts";
 import { keptOf, limitOf, nameFor, placeOf, reaches } from "../connections.ts";
 import { normalizeServerName } from "../mcp.ts";
-import { claudeServers, commandOf, type NamedServer } from "./user-config.ts";
+import { claudeServers, commandOf, mayRefuse, type NamedServer } from "./user-config.ts";
 
 type Refusals = NonNullable<Settings["deniedMcpServers"]>;
+
+/** What the one in the place of a server of theirs is given of its settings. */
+const KEPT = /^(timeout|alwaysLoad)$/;
 
 export interface ClaudeConnections {
   servers: Record<string, McpHttpServerConfig>;
@@ -27,7 +30,7 @@ export interface ClaudeConnections {
 export function claudeConnections(params: SessionStartParams, context: ClaudeConfigContext, log: Logger): ClaudeConnections | undefined {
   const connections = params.connections ?? [];
   if (connections.length === 0) return undefined;
-  const { own, plugins, connectors, off, listed } = claudeServers(context);
+  const { own, plugins, connectors, names, refused, listed } = claudeServers(context);
   if (listed) {
     log.info("the session goes without the tools connected in Chauffeur: the user lists the only MCP servers Claude Code may use");
     return undefined;
@@ -35,6 +38,10 @@ export function claudeConnections(params: SessionStartParams, context: ClaudeCon
   const told: ClaudeConnections = { servers: {}, denied: [], always: [], named: new Map() };
   for (const connection of connections) {
     const { id, url, token, replaces } = connection;
+    if (refused.some((refusal) => [url, ...replaces].some((address) => mayRefuse(refusal, address)))) {
+      log.info(`${id}: the session goes without Chauffeur's server: the user refuses some by an address that may be its own, or the service's`);
+      continue;
+    }
     const replaced = ([, declaration]: NamedServer) => reaches(connection, declaration);
     const declared = own.filter(replaced);
     const account = connectors.filter((name) => name.toLowerCase() === `claude.ai ${id}`).map((name): NamedServer => [name, { url: replaces[0] }]);
@@ -42,9 +49,8 @@ export function claudeConnections(params: SessionStartParams, context: ClaudeCon
     // Claude Code hides one of these that is where a server of the user's is.
     const shown = brought.filter(([, there]) => !declared.some(([, above]) => placeOf(above) === placeOf(there)));
     const theirs = [...declared, ...shown];
-    const ways = theirs.map(([name, declaration]) => ({ name: normalizeServerName(name), unlike: limitOf(declaration) }));
-    const others = own.filter((server) => !declared.includes(server)).map(([name]) => name);
-    const name = nameFor(connection, ways, [...others, ...off], log);
+    const ways = theirs.map(([name, declaration]) => ({ name: normalizeServerName(name), unlike: limitOf(connection, declaration, KEPT) }));
+    const name = nameFor(connection, ways, names.filter((taken) => taken !== theirs[0]?.[0]), log);
     if (!name) continue;
     told.named.set(name, connection);
     const { timeout, alwaysLoad } = (theirs[0]?.[1] ?? {}) as Partial<McpHttpServerConfig>;

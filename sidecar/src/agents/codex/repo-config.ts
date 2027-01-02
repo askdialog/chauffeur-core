@@ -124,23 +124,39 @@ export function mergeRepoLayers(layers: RepoLayer[]): MergedRepoConfig {
  * The thread's config overrides: the repos' merged config under Chauffeur's own (`own`, dotted
  * keys such as `hooks.state`). Codex applies each key as a dotted path, a top-level table replacing
  * whatever an earlier key put there, and a key of a map has no order: so a repo's table that holds
- * one of Chauffeur's keys is handed key by key beneath it, and Chauffeur's own value wins.
+ * one of Chauffeur's keys is handed key by key beneath it, and Chauffeur's own value wins. A table
+ * with a name that Codex would split (`mcp_servers."my.issues"`) is handed whole instead, with
+ * Chauffeur's keys in it.
  */
 export function threadOverrides(repos: Table, own: Record<string, JsonValue>): Record<string, JsonValue> {
   const out: Record<string, JsonValue> = { ...own };
-  const ownKeys = Object.keys(own);
   const visit = (prefix: string, table: Table) => {
     for (const [key, value] of Object.entries(table)) {
       const path = prefix ? `${prefix}.${key}` : key;
       if (Object.hasOwn(own, path)) continue;
-      const below = ownKeys.some((ownKey) => ownKey.startsWith(`${path}.`));
-      if (!below) out[path] = value;
+      const below = Object.entries(own).filter(([ownKey]) => ownKey.startsWith(`${path}.`));
+      if (below.length === 0) out[path] = value;
       // A key with a dot would be split by Codex: such a table under one of Chauffeur's keys is dropped.
-      else if (isTable(value) && !key.includes(".")) visit(path, value);
+      else if (!isTable(value) || key.includes(".")) continue;
+      else if (!Object.keys(value).some((name) => name.includes("."))) visit(path, value);
+      else {
+        const whole = (out[path] = structuredClone(value));
+        for (const [ownKey, set] of below) {
+          put(whole, ownKey.slice(path.length + 1).split("."), set);
+          delete out[ownKey];
+        }
+      }
     }
   };
   visit("", repos);
   return out;
+}
+
+/** Sets a value of a table, by its path. */
+function put(table: Table, [key = "", ...rest]: string[], value: JsonValue): void {
+  const within = table[key];
+  if (rest.length === 0) table[key] = value;
+  else put(isTable(within) ? within : ((table[key] = {}) as Table), rest, value);
 }
 
 /**

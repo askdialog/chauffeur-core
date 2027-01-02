@@ -106,9 +106,16 @@ export function claudeWorld() {
       writeFileSync(at(path), typeof content === "string" ? content : JSON.stringify(content));
     }
   };
-  write({ "bin/security": "#!/bin/sh\nexit 44\n", "program.js": PROGRAM, "work/README.md": "", "repo/README.md": "" });
-  // macOS would open a window for a home without a keychain.
-  chmodSync(at("bin/security"), 0o755);
+  write({
+    // macOS would open a window for a home without a keychain.
+    "bin/security": "#!/bin/sh\nexit 44\n",
+    // Whatever it is asked for, the program below.
+    "bin/npx": `#!/bin/sh\nexec "${process.execPath}" "${at("program.js")}"\n`,
+    "program.js": PROGRAM,
+    "work/README.md": "",
+    "repo/README.md": "",
+  });
+  for (const program of ["security", "npx"]) chmodSync(at(`bin/${program}`), 0o755);
   const model = fakeModel();
   const env = {
     PATH: `${at("bin")}:${process.env.PATH}`, HOME: root, CLAUDE_CONFIG_DIR: at("config"),

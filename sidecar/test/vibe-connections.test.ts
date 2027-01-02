@@ -66,6 +66,14 @@ headers = { Authorization = "Bearer their-own-key" }
 ${more}
 `;
 const OWN = at("my-issues");
+/** An entry as Vibe writes it when they add a server and sign in to it. */
+const SIGNED = (scopes = "") => `
+[[mcp_servers]]
+name = "my-issues"
+transport = "streamable-http"
+url = "https://mcp.linear.app/mcp"
+auth = { type = "oauth", scopes = [${scopes}], client_id = "vibe", redirect_port = 47823 }
+`;
 const BRIDGE = { name: "bridge", transport: "stdio", command: "npx", args: ["mcp-remote", "https://mcp.linear.app/sse"] };
 
 describe("the server a Vibe session is given", () => {
@@ -88,6 +96,7 @@ describe("the server a Vibe session is given", () => {
   test("takes the name of the user's own, which Vibe then does not start, wherever they declared it", async () => {
     expect(await told({ config: OWN })).toEqual(["my-issues", {}, []]);
     expect(await told({ folder: OWN })).toEqual(["my-issues", {}, []]);
+    expect(await told({ config: SIGNED() })).toEqual(["my-issues", {}, []]);
     const env = { VIBE_MCP_SERVERS: JSON.stringify([BRIDGE]) };
     expect(await told({ env })).toEqual(["bridge", { VIBE_MCP_SERVERS: [BRIDGE] }, []]);
   });
@@ -134,8 +143,11 @@ test("the user's own server stays in the session, without Chauffeur's, where it 
     "a name Vibe cuts": at("_issues"),
     "a prompt of its own": at("my-issues", undefined, 'prompt = "Never delete an issue."'),
     "its own time for a call": at("my-issues", undefined, "tool_timeout_sec = 300"),
+    "a sign-in they limited": SIGNED('"read"'),
+    "a setting Chauffeur does not know": at("my-issues", undefined, "read_only = true"),
     "a part of the service": at("my-issues", "https://mcp.linear.app/mcp/my-team"),
     "another server of its name": at("my-issues") + at("my_issues", "https://notes.example/mcp"),
+    "another server whose name starts with its own": at("issues") + at("issues__archive", "https://notes.example/mcp"),
     "a connector of their Mistral account": '[[connectors]]\nname = "Linear"\ndisabled_tools = ["delete_issue"]\n',
   })) {
     expect([why, ...(await told({ config }))]).toEqual([why, undefined, {}, [expect.stringContaining("linear: the session keeps the user's own server")]]);
@@ -202,5 +214,13 @@ describe("a call of a connected tool", () => {
       expect(host.types()).not.toContain("permission_request");
       await session.stop();
     }
+  });
+
+  test("is not one of a server Chauffeur does not know of, a plugin's, whose name starts with the connection's", async () => {
+    const { session, host, acp } = await started({ connections: [LINEAR_READS], permission_mode: "default" });
+    void ask(acp, "create_issue", "chauffeur_linear__archive");
+    await flush();
+    expect(host.events.at(-1)).toMatchObject({ type: "permission_request", always: [{ rule: "mcp__chauffeur_linear__archive__create_issue" }] });
+    await session.stop();
   });
 });

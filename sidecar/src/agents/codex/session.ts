@@ -635,7 +635,8 @@ export class CodexSession implements AgentSession {
       const config = withRepoLayers(read, this.repoLayers).config as Table;
       // Unlike `account/read`, it waits on no network.
       const account = plugins.some(({ app }) => app) ? await server.request("getAuthStatus", { includeToken: false, refreshToken: false }) : undefined;
-      const hooks = account?.authMethod?.startsWith("chatgpt") ? JSON.stringify(await server.request("hooks/list", { cwds: [this.params.cwd] })) : undefined;
+      const listed = account?.authMethod?.startsWith("chatgpt") ? await server.request("hooks/list", { cwds: [this.params.cwd] }) : undefined;
+      const hooks = listed?.data.flatMap((folder) => folder.hooks);
       return codexConnections(this.params, { config, plugins, hooks }, this.host.log);
     } catch (error) {
       this.host.log.warn(`the thread goes without the tools connected in Chauffeur: ${errorMessage(error)}`);
