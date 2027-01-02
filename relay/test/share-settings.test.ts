@@ -14,6 +14,7 @@ test("optional share settings reach the existing container and leave the relay's
   }
   expect(startup).toMatch(/--name chauffeur-design-share .*--memory 768m --cpus 0\.5 /);
   expect(startup).toMatch(/--name chauffeur-relay .*--memory \$relay_memory --cpus \$relay_cpus /);
+  for (const name of ["chauffeur-design-share", "chauffeur-relay"]) expect(startup).toMatch(new RegExp(`--name ${name} .*--ulimit nofile=65536:65536 `));
 });
 
 test("shared hosts keep connection and header limits with time for uploads", () => {

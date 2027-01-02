@@ -36,9 +36,19 @@ if [[ -n "$share_image" ]]; then
   share_daemon_client=$(metadata instance/attributes/chauffeur-share-daemon-client-id)
   share_web_client=$(metadata instance/attributes/chauffeur-share-web-client-id)
   # Built by Cloud Build into this project's registry, pulled by digest.
-  [[ "$share_image" =~ ^([a-z0-9-]+-docker\.pkg\.dev)/$project_id/chauffeur/design-share@sha256:([a-f0-9]{64})$ ]] || exit 1
+  [[ "$share_image" =~ ^([a-z0-9-]+-docker\.pkg\.dev)/$project_id/chauffeur/design-share@sha256:([a-f0-9]{64})$ ]] || {
+    echo "Nothing was changed: chauffeur-share-image is '$share_image', not …-docker.pkg.dev/$project_id/chauffeur/design-share@sha256:<64 hexadecimal digits>." >&2
+    exit 1
+  }
   share_registry=${BASH_REMATCH[1]}
   share_digest=${BASH_REMATCH[2]}
+  # The one address that reaches the shares while an operator checks an image
+  # (crates/chauffeur-design-share/deploy/rollback.md); empty: everyone.
+  share_only_from=$(metadata instance/attributes/chauffeur-share-only-from 2>/dev/null || true)
+  [[ -z "$share_only_from" || "$share_only_from" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || {
+    echo "Nothing was changed: chauffeur-share-only-from is '$share_only_from', not an IPv4 address." >&2
+    exit 1
+  }
   # The members' domain (empty: none), the site the e-mails link to, and the e-mails' sender.
   share_member_domain=$(metadata instance/attributes/chauffeur-share-member-domain 2>/dev/null || true)
   [[ -z "$share_member_domain" || "$share_member_domain" =~ ^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}$ ]] || exit 1
@@ -86,7 +96,8 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends docker.io caddy ca-certificates
+# sqlite3 is the operator's, for the shares' database.
+apt-get install -y --no-install-recommends docker.io caddy ca-certificates sqlite3
 if ! command -v gcloud >/dev/null; then
   # Official Compute Engine Debian images enable the Google package repository.
   apt-get install -y --no-install-recommends google-cloud-cli
@@ -306,11 +317,17 @@ if [[ -n "$share_image" ]]; then
   # They answer 502 until the service runs.
   share_sites=$share_domain
   [[ "$share_workspace_domain" == "$share_domain" ]] || share_sites="$share_domain, $share_workspace_domain"
+  share_closed=""
+  [[ -z "$share_only_from" ]] || share_closed="
+    @others not remote_ip $share_only_from
+    handle @others {
+        respond \"Shared pages are closed for a few minutes\" 503
+    }"
   cat >> "$caddyfile" <<CADDY
 $share_sites {
     handle /slack/* {
         reverse_proxy 127.0.0.1:8091
-    }
+    }$share_closed
     handle {
         reverse_proxy 127.0.0.1:8090
     }
@@ -323,7 +340,7 @@ CADDY
 $share_redirect_domain {
     handle /slack/* {
         reverse_proxy 127.0.0.1:8091
-    }
+    }$share_closed
     handle /v1/* {
         reverse_proxy 127.0.0.1:8090
     }
@@ -376,7 +393,7 @@ Wants=network-online.target
 
 [Service]
 ExecStartPre=-/usr/bin/docker rm -f chauffeur-design-share
-ExecStart=/usr/bin/docker run --rm --name chauffeur-design-share --log-driver none --network host --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 768m --cpus 0.5 --env-file /etc/chauffeur-design-share.env --mount type=bind,source=/var/lib/chauffeur-design-share,target=/var/lib/chauffeur-design-share $share_local
+ExecStart=/usr/bin/docker run --rm --name chauffeur-design-share --log-driver none --network host --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --ulimit nofile=65536:65536 --memory 768m --cpus 0.5 --env-file /etc/chauffeur-design-share.env --mount type=bind,source=/var/lib/chauffeur-design-share,target=/var/lib/chauffeur-design-share $share_local
 ExecStop=/usr/bin/docker stop chauffeur-design-share
 Restart=always
 RestartSec=5

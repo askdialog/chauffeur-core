@@ -73,8 +73,9 @@ for client in "$daemon_client" "$web_client"; do
     exit 1
   fi
 done
-# The members' domain: its owners have no limit on invitations, and the team shares made before
-# a share named its team domain open to it. Empty: no members.
+# The members' domain: its owners have no limit on invitations, the team shares made before a share
+# named its team domain open to it, and they and their guests are served first when memory runs short.
+# Unset: the one in place stays. Empty: no members.
 member_domain=${SHARE_DOMAIN:-}
 if [[ -n "$member_domain" && ! "$member_domain" =~ ^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}$ ]]; then
   echo 'SHARE_DOMAIN is the members'"'"' domain (example.com), or empty.' >&2
@@ -117,7 +118,7 @@ for program in gcloud git openssl; do
 done
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd -- "$script_dir/../../.." && pwd)
-if ! gcloud compute instances describe "$vm" --zone="$zone" --project="$project_id" >/dev/null 2>&1; then
+if ! earlier=$(gcloud compute instances describe "$vm" --zone="$zone" --project="$project_id" --format='value(metadata.items.chauffeur-share-image)' 2>/dev/null); then
   echo "The relay's VM ($vm) is not there: deploy the relay first (relay/deploy/gcp.sh)." >&2
   exit 1
 fi
@@ -173,19 +174,25 @@ digest=$(gcloud artifacts docker images describe "$image" --format='value(image_
 
 # Optional metadata
 optional_metadata=""
-for field in GOOGLE_PUBLIC_CLIENT_ID OUTSIDE_STORAGE_MB OUTSIDE_INVITATIONS_PER_DAY CONTACT TERMS_URL PRIVACY_URL; do
+for field in DOMAIN GOOGLE_PUBLIC_CLIENT_ID OUTSIDE_STORAGE_MB OUTSIDE_INVITATIONS_PER_DAY CONTACT TERMS_URL PRIVACY_URL; do
   var=SHARE_$field
   if [[ ${!var+x} ]]; then
     key=$(printf '%s' "$field" | tr '[:upper:]_' '[:lower:]-')
+    # chauffeur-share-domain is the design host.
+    if [[ "$field" == DOMAIN ]]; then key=member-domain; fi
     if [[ -z "${!var}" ]]; then echo "Clearing $var" >&2; fi
     optional_metadata+=",chauffeur-share-$key=${!var}"
   fi
 done
 # End optional metadata
 
-# The relay VM's startup script reads these, at boot and when run again below.
+if [[ -n "$earlier" ]]; then
+  printf 'The image in service until now. Note it: going back to it needs this name (deploy/rollback.md).\n  %s\n' "$earlier"
+fi
+# The relay VM's startup script reads these, at boot and when run again below. A deployment opens the
+# service to everyone.
 gcloud compute instances add-metadata "$vm" --zone="$zone" --project="$project_id" \
-  --metadata="chauffeur-share-domain=$domain${optional_metadata},chauffeur-share-workspace-domain=$workspace_domain,chauffeur-share-redirect-domain=$redirect_domain,chauffeur-share-cookie-domain=$cookie_domain,chauffeur-share-daemon-client-id=$daemon_client,chauffeur-share-web-client-id=$web_client,chauffeur-share-member-domain=$member_domain,chauffeur-share-site-url=$site_url,chauffeur-share-session-secret=$session_secret,chauffeur-share-image=$registry/design-share@$digest,chauffeur-share-mail-role-arn=$mail_role,chauffeur-share-mail-from=$mail_from,chauffeur-share-mail-from-name=$mail_from_name" \
+  --metadata="chauffeur-share-domain=$domain${optional_metadata},chauffeur-share-workspace-domain=$workspace_domain,chauffeur-share-redirect-domain=$redirect_domain,chauffeur-share-cookie-domain=$cookie_domain,chauffeur-share-daemon-client-id=$daemon_client,chauffeur-share-web-client-id=$web_client,chauffeur-share-only-from=,chauffeur-share-site-url=$site_url,chauffeur-share-session-secret=$session_secret,chauffeur-share-image=$registry/design-share@$digest,chauffeur-share-mail-role-arn=$mail_role,chauffeur-share-mail-from=$mail_from,chauffeur-share-mail-from-name=$mail_from_name" \
   --metadata-from-file="startup-script=$root/relay/deploy/startup.sh"
 gcloud compute ssh "$vm" --zone="$zone" --project="$project_id" --tunnel-through-iap \
   --command='sudo google_metadata_script_runner startup'
