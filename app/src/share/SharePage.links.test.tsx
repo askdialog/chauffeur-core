@@ -98,7 +98,7 @@ test("the open share offers private reports and the operator's two policies only
       expect(document.querySelector('footer a[href="https://example.test/terms"]')).toBeTruthy();
       expect(document.querySelector('footer a[href="https://example.test/privacy"]')).toBeTruthy();
       await act(() => document.querySelector<HTMLButtonElement>("footer button")!.click());
-      document.querySelector<HTMLSelectElement>("dialog select")!.value = "privacy";
+      document.querySelector<HTMLInputElement>('dialog input[value="privacy"]')!.checked = true;
       document.querySelector<HTMLTextAreaElement>("dialog textarea")!.value = "details";
       await act(async () => { document.querySelector("dialog form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
       expect(send).toHaveBeenCalledWith("design", "abcdef01", "privacy", "details");

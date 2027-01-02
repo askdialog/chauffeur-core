@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type ServiceConfig, type ShareKind } from "./api";
-import { Button } from "@/components/ui";
+import { Button, cx } from "@/components/ui";
+
+const REASONS = [["spam", "Spam or scam"], ["abuse", "Harmful content"], ["privacy", "Private information"], ["other", "Other"]];
 
 const inPhoneApp = () => new URLSearchParams(location.search).get("native") === "1";
 
@@ -41,15 +43,14 @@ export function ShareFooter({ kind, id }: { kind: ShareKind; id: string }) {
           }}>
             <h2 className="font-semibold">Report this share</h2>
             <p>Only the service operator receives your report and email address.</p>
-            <label>Reason
-              <select name="reason" required defaultValue="" className="block w-full bg-bg p-2">
-                <option value="" disabled>Choose a reason</option>
-                <option value="spam">Spam or scam</option>
-                <option value="abuse">Harmful content</option>
-                <option value="privacy">Private information</option>
-                <option value="other">Other</option>
-              </select>
-            </label>
+            <fieldset>
+              <legend>Reason</legend>
+              {REASONS.map(([value, label]) => (
+                <label key={value} className={cx("flex items-center gap-2", inPhoneApp() ? "min-h-[44px]" : "py-1")}>
+                  <input type="radio" name="reason" value={value} required className="accent-accent" />{label}
+                </label>
+              ))}
+            </fieldset>
             <label>Details (optional)<textarea name="note" maxLength={1000} className="block w-full bg-bg p-2" /></label>
             {error && <p role="alert">{error}</p>}
             <Button type="submit" disabled={busy} busy={busy}>Send report</Button>
