@@ -118,7 +118,24 @@ UPDATE workspace_shares SET bytes =
     + (SELECT COALESCE(SUM(LENGTH(CAST(text AS BLOB))), 0) FROM workspace_notes WHERE share_id = id);
 ";
 
-/// Keeps `bytes` in step with the events and the notes, whatever writes or removes them.
+/// Upgrade existing shares and install the matching counters in one transaction.
+pub(super) const SUGGESTION_BYTES:&str="
+BEGIN IMMEDIATE;
+UPDATE workspace_shares SET bytes=bytes+(SELECT coalesce(sum(length(cast(json AS BLOB))),0)
+    FROM workspace_suggestions WHERE share_id=workspace_shares.id)
+    WHERE NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='suggestion_in');
+CREATE TRIGGER IF NOT EXISTS suggestion_in AFTER INSERT ON workspace_suggestions BEGIN
+    UPDATE workspace_shares SET bytes=bytes+length(cast(NEW.json AS BLOB)) WHERE id=NEW.share_id;
+END;
+CREATE TRIGGER IF NOT EXISTS suggestion_out AFTER DELETE ON workspace_suggestions BEGIN
+    UPDATE workspace_shares SET bytes=bytes-length(cast(OLD.json AS BLOB)) WHERE id=OLD.share_id;
+END;
+CREATE TRIGGER IF NOT EXISTS suggestion_changed AFTER UPDATE OF json ON workspace_suggestions BEGIN
+    UPDATE workspace_shares SET bytes=bytes+length(cast(NEW.json AS BLOB))-length(cast(OLD.json AS BLOB)) WHERE id=NEW.share_id;
+END;
+COMMIT;";
+
+/// Keeps the events and notes counted as they change.
 pub(super) const KEEP_BYTES: &str = "
 CREATE TRIGGER IF NOT EXISTS workspace_event_in AFTER INSERT ON workspace_events BEGIN
     UPDATE workspace_shares SET bytes = bytes + LENGTH(CAST(NEW.json AS BLOB)) WHERE id = NEW.share_id;
@@ -368,7 +385,12 @@ impl Store {
                 bytes.push(b',');
             }
             last = Some(row.get(0)?);
-            bytes.extend_from_slice(row.get_ref(1)?.as_str()?.as_bytes());
+            let json = row.get_ref(1)?.as_str()?;
+            if json.len() > crate::workspace_ws::MAX_EVENT {
+                serde_json::to_writer(&mut bytes, &crate::workspace_ws::read_event(json, chat)?)?;
+            } else {
+                bytes.extend_from_slice(json.as_bytes());
+            }
             if bytes.len() >= 64 * 1024 && last != Some(i64::MAX) {
                 return Ok((bytes, last));
             }
@@ -456,7 +478,9 @@ impl Store {
     pub(crate) fn snapshot_bytes(&self, id: &str) -> anyhow::Result<u64> {
         Ok(self.conn.lock().unwrap().query_row(
             "SELECT comment_bytes + (SELECT coalesce(sum(length(cast(text AS BLOB))), 0)
-             FROM workspace_notes WHERE share_id=?1) FROM workspace_shares WHERE id=?1",
+             FROM workspace_notes WHERE share_id=?1) +
+             (SELECT coalesce(sum(length(cast(json AS BLOB))),0) FROM workspace_suggestions WHERE share_id=?1)
+             FROM workspace_shares WHERE id=?1",
             [id],
             |r| r.get::<_, i64>(0),
         )? as u64)
@@ -508,7 +532,10 @@ impl Store {
 
     /// The suggestions, in the order they were first kept.
     pub fn workspace_suggestions(&self, id: &str) -> anyhow::Result<Vec<Suggestion>> {
-        let conn = self.conn.lock().unwrap();
+        Self::suggestions_in(&self.conn.lock().unwrap(), id)
+    }
+
+    fn suggestions_in(conn: &Connection, id: &str) -> anyhow::Result<Vec<Suggestion>> {
         let mut statement = conn
             .prepare("SELECT json FROM workspace_suggestions WHERE share_id = ?1 ORDER BY seq")?;
         let suggestions = statement
@@ -519,32 +546,75 @@ impl Store {
         Ok(suggestions)
     }
 
+    fn finish_suggestions(
+        &self,
+        tx: rusqlite::Transaction<'_>,
+        id: &str,
+        before: i64,
+        pending_before: u32,
+    ) -> anyhow::Result<()> {
+        let team=tx.prepare("SELECT 1 FROM workspace_shares s JOIN verified_domains d ON s.owner_email=d.email WHERE s.id=?1 AND d.domain=?2")?.exists(params![id,self.member_domain])?;
+        let limit = if team { 1000 } else { 200 };
+        let count = || {
+            tx.query_row(
+                "SELECT count(*) FROM workspace_suggestions WHERE share_id=?1",
+                [id],
+                |r| r.get::<_, u32>(0),
+            )
+        };
+        let excess = count()?.saturating_sub(limit);
+        if excess > 0 {
+            tx.execute("DELETE FROM workspace_suggestions WHERE seq IN (
+             SELECT seq FROM workspace_suggestions WHERE share_id=?1 AND json_extract(json,'$.state')!='pending'
+             ORDER BY json_extract(json,'$.at'),seq LIMIT ?2)",params![id,excess])?;
+            // An older share can already exceed today's limit. Let its owner review it.
+            anyhow::ensure!(count()? <= limit.max(pending_before), super::PENDING_LIMIT);
+        }
+        self.check_workspace(&tx, id, before)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Keeps a suggestion by its id, new or changed.
     pub fn upsert_suggestion(&self, id: &str, suggestion: &Suggestion) -> anyhow::Result<()> {
-        self.conn.lock().unwrap().execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let before = Self::workspace_size(&tx, id)?;
+        let pending=tx.query_row("SELECT count(*) FROM workspace_suggestions WHERE share_id=?1 AND json_extract(json,'$.state')='pending'",[id],|row|row.get(0))?;
+        tx.execute(
             "INSERT INTO workspace_suggestions (share_id, id, json) VALUES (?1, ?2, ?3) \
              ON CONFLICT (share_id, id) DO UPDATE SET json = excluded.json",
             params![id, suggestion.id, serde_json::to_string(suggestion)?],
         )?;
-        Ok(())
+        self.finish_suggestions(tx, id, before, pending)
     }
 
-    /// The whole list in place of what was kept, in its order.
-    pub fn replace_suggestions(&self, id: &str, suggestions: &[Suggestion]) -> anyhow::Result<()> {
+    /// Merge against the latest copy while holding the writer's lock.
+    pub(crate) fn update_suggestions(
+        &self,
+        id: &str,
+        update: impl FnOnce(&[Suggestion]) -> Vec<Suggestion>,
+    ) -> anyhow::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let before = Self::workspace_size(&tx, id)?;
+        let held = Self::suggestions_in(&tx, id)?;
+        let pending = held
+            .iter()
+            .filter(|s| s.state == chauffeur_protocol::workspace_share::SuggestionState::Pending)
+            .count() as u32;
+        let suggestions = update(&held);
         tx.execute(
             "DELETE FROM workspace_suggestions WHERE share_id = ?1",
             params![id],
         )?;
-        for suggestion in suggestions {
+        for suggestion in &suggestions {
             tx.execute(
                 "INSERT OR IGNORE INTO workspace_suggestions (share_id, id, json) VALUES (?1, ?2, ?3)",
                 params![id, suggestion.id, serde_json::to_string(suggestion)?],
             )?;
         }
-        tx.commit()?;
-        Ok(())
+        self.finish_suggestions(tx, id, before, pending)
     }
 
     /// The comments, oldest first.
@@ -743,6 +813,72 @@ mod tests {
         let share = store.workspace_share("w1").unwrap().unwrap();
         assert!(share.stopped() && share.role_of(&who("carol@example.com", None)).is_none());
         assert_eq!(store.workspace_share("nope").unwrap(), None);
+    }
+
+    #[test]
+    fn existing_suggestions_are_counted_once_on_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("test.sqlite");
+        let store = Store::open(&db).unwrap();
+        store
+            .create_workspace_share("w1", &carol(), "w", &[], None, 1)
+            .unwrap();
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "DROP TRIGGER suggestion_in;
+           INSERT INTO workspace_suggestions(share_id,id,json) VALUES ('w1','s1','{}');",
+            )
+            .unwrap();
+        drop(store);
+        for _ in 0..2 {
+            let store = Store::open(&db).unwrap();
+            assert_eq!(store.open_shares(&carol().email).unwrap().1, 2);
+        }
+    }
+
+    #[test]
+    fn pending_suggestions_have_priority_and_count_toward_storage() {
+        for limit in [200, 1000] {
+            let mut store = Store::open_in_memory().unwrap();
+            store.member_domain = Some("example.com".into());
+            let owner = carol();
+            if limit == 1000 {
+                store
+                    .verified_domain(&owner.email.to_lowercase(), Some("example.com"))
+                    .unwrap();
+            }
+            store
+                .create_workspace_share("w1", &owner, "w", &[], None, 1)
+                .unwrap();
+            let make = |n: u64| Suggestion {
+                id: n.to_string(),
+                chat: "c".into(),
+                author: owner.clone(),
+                text: "idea".into(),
+                at: n,
+                state: SuggestionState::Pending,
+                decided_at: None,
+            };
+            let mut items = (0..limit).map(make).collect::<Vec<_>>();
+            store.update_suggestions("w1", |_| items.clone()).unwrap();
+            let bytes = store.snapshot_bytes("w1").unwrap();
+            assert!(bytes > 0);
+            assert_eq!(store.open_shares(&owner.email).unwrap().1, bytes);
+            assert!(store.upsert_suggestion("w1", &make(limit)).is_err());
+            assert_eq!(store.workspace_suggestions("w1").unwrap(), items);
+            items[2].state = SuggestionState::Sent;
+            items[4].state = SuggestionState::Dismissed;
+            store.update_suggestions("w1", |_| items.clone()).unwrap();
+            store.upsert_suggestion("w1", &make(limit)).unwrap();
+            items.remove(2);
+            items.push(make(limit));
+            assert_eq!(store.workspace_suggestions("w1").unwrap(), items);
+            store.update_suggestions("w1", |_| Vec::new()).unwrap();
+            assert_eq!(store.open_shares(&owner.email).unwrap().1, 0);
+        }
     }
 
     #[test]

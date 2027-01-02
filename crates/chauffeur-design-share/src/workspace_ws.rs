@@ -135,14 +135,22 @@ pub async fn daemon_socket(
     }
 
     let id = service.next_connection();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ToWorkspaceDaemon>();
+    let (tx, mut rx) = mpsc::channel::<ToWorkspaceDaemon>(64);
     service.with_workspace_live(&share_id, |live| {
         if let Some((_, old)) = live.daemon.replace((id, tx)) {
-            let _ = old.send(ToWorkspaceDaemon::Refused {
+            let _ = old.try_send(ToWorkspaceDaemon::Refused {
                 reason: "Another connection of this daemon took the share over".into(),
             });
         }
     });
+    // A reader of their own share, for as long as the answer takes to leave.
+    let Ok(room) = service
+        .snapshot_room(&share_id, &identity.email, &identity, true)
+        .await
+    else {
+        leave_daemon(&service, &share_id, id);
+        return;
+    };
     let welcome = ToWorkspaceDaemon::Welcome {
         share: service.workspace_status(&share),
         suggestions: service
@@ -160,6 +168,7 @@ pub async fn daemon_socket(
         return;
     }
     drop(welcome);
+    drop(room);
     service.tell_guests(
         &share_id,
         &ToGuest::Live {
@@ -184,7 +193,11 @@ pub async fn daemon_socket(
                 }
             }
             outgoing = rx.recv() => {
-                let Some(message) = outgoing else { break };
+                let Some(mut message) = outgoing else { break };
+                if rx.is_closed() && !matches!(message,ToWorkspaceDaemon::Refused { .. }) {break;}
+                if let ToWorkspaceDaemon::Comments { comments } = &mut message {
+                    *comments = service.store.workspace_comments(&share_id).unwrap_or_default();
+                }
                 let Some(message) = for_revision(message, revision) else { continue };
                 let last = matches!(message, ToWorkspaceDaemon::Refused { .. });
                 if socket.send(text(&message)).await.is_err() || last {
@@ -298,13 +311,14 @@ pub(super) fn take(service: &Service, share_id: &str, body: &str) -> anyhow::Res
             chat,
             events,
         } => {
+            let quiet = history || body.len() > crate::MAX_UPDATE;
             let mut replace = history;
             let mut kept = 0;
             // Decode a page at a time. Never hold the database lock across pages.
             for page in events.chunks(512) {
                 let batch = page
                     .iter()
-                    .map(|event| serde_json::from_str(event.get()))
+                    .map(|event| read_event(event.get(), &chat))
                     .collect::<Result<Vec<_>, _>>()?;
                 if replace {
                     store.replace_chat_events(share_id, &chat, &batch)?;
@@ -312,7 +326,7 @@ pub(super) fn take(service: &Service, share_id: &str, body: &str) -> anyhow::Res
                 } else {
                     kept += store.add_chat_events(share_id, &chat, &batch)?;
                 }
-                if !history {
+                if !quiet {
                     service.tell_guests(
                         share_id,
                         &ToGuest::Events {
@@ -326,6 +340,8 @@ pub(super) fn take(service: &Service, share_id: &str, body: &str) -> anyhow::Res
                 if replace {
                     store.replace_chat_events(share_id, &chat, &[])?;
                 }
+                service.tell_guests(share_id, &ToGuest::History { chat });
+            } else if quiet && kept > 0 {
                 service.tell_guests(share_id, &ToGuest::History { chat });
             } else if kept == 0 {
                 return Ok(());
@@ -358,9 +374,13 @@ pub(super) fn take(service: &Service, share_id: &str, body: &str) -> anyhow::Res
                 service.tell_guests(share_id, &ToGuest::Notes { changed, removed });
             }
             FromWorkspaceDaemon::Suggestions { suggestions } => {
-                let held = store.workspace_suggestions(share_id)?;
-                let suggestions = merge_suggestions(&held, suggestions);
-                store.replace_suggestions(share_id, &suggestions)?;
+                store.update_suggestions(share_id, |held| {
+                    let mut suggestions = suggestions;
+                    suggestions
+                        .retain(|s| s.text.chars().count() <= crate::workspace::SUGGESTION_MAX);
+                    merge_suggestions(held, suggestions)
+                })?;
+                let suggestions = store.workspace_suggestions(share_id)?;
                 service.tell_guests(
                     share_id,
                     &ToGuest::Suggestions {
@@ -411,7 +431,14 @@ pub async fn guest_socket(
             return;
         }
     };
-    let Ok(room) = service.snapshot_room(&share_id, &identity, true).await else {
+    let Ok((share, _)) = service.workspace_viewable(&share_id, &identity) else {
+        return;
+    };
+    let owner = share.owner.email;
+    let Ok(room) = service
+        .snapshot_room(&share_id, &owner, &identity, true)
+        .await
+    else {
         return;
     };
     let mut access = service.access.subscribe();
@@ -458,7 +485,7 @@ pub async fn guest_socket(
                 let (message, last, _room) = match update {
                     crate::PageUpdate::Message(message, last) => (message, last, None),
                     crate::PageUpdate::Refresh => {
-                        let Ok(room) = service.snapshot_room(&share_id, &identity, true).await else { break };
+                        let Ok(room) = service.snapshot_room(&share_id, &owner, &identity, true).await else { break };
                         let Ok((share, role)) = service.workspace_viewable(&share_id, &identity) else { break };
                         let Ok(snapshot) = service.workspace_snapshot(&share, &identity, role) else { break };
                         let message = text(&ToGuest::Snapshot { snapshot: Box::new(snapshot) });
@@ -576,7 +603,7 @@ fn guest_says(
     };
     store
         .upsert_suggestion(share_id, &suggestion)
-        .map_err(|_| not_kept("suggestion"))?;
+        .map_err(|e| storage_refusal(&e).unwrap_or_else(|| not_kept("suggestion")))?;
     if let Ok(suggestions) = store.workspace_suggestions(share_id) {
         service.tell_guests(
             share_id,
@@ -594,6 +621,9 @@ fn leave_guest(service: &Service, share_id: &str, id: u64) {
 }
 
 fn storage_refusal(error: &anyhow::Error) -> Option<String> {
+    if error.downcast_ref::<&str>() == Some(&crate::store::PENDING_LIMIT) {
+        return Some(crate::store::PENDING_LIMIT.into());
+    }
     error
         .is::<crate::store::StorageFull>()
         .then(|| crate::store::FULL.to_owned())
@@ -661,6 +691,43 @@ enum Push<'a> {
     Other(FromWorkspaceDaemon),
 }
 
+pub(crate) const MAX_EVENT: usize = 4 * 1024 * 1024;
+
+pub(crate) fn read_event(
+    json: &str,
+    chat: &str,
+) -> serde_json::Result<chauffeur_protocol::events::EventEnvelope> {
+    use chauffeur_protocol::events::{ChatEvent, Event, EventEnvelope};
+    if json.len() <= MAX_EVENT {
+        return serde_json::from_str(json);
+    }
+    #[derive(serde::Deserialize)]
+    struct Stamp {
+        seq: Option<i64>,
+        ts: String,
+        event: Scope,
+    }
+    #[derive(serde::Deserialize)]
+    struct Scope {
+        #[serde(default)]
+        workspace_id: String,
+    }
+    let Stamp { seq, ts, event } = serde_json::from_str(json)?;
+    Ok(EventEnvelope {
+        seq,
+        ts,
+        event: Event::Chat {
+            workspace_id: event.workspace_id,
+            chat_id: chat.into(),
+            event: ChatEvent::AssistantText {
+                message_id: format!("omitted-{}", seq.unwrap_or_default()),
+                text: "This part is too large to share".into(),
+                parent_tool_use_id: None,
+            },
+        },
+    })
+}
+
 fn read_daemon(body: &str) -> serde_json::Result<Push<'_>> {
     #[derive(serde::Deserialize)]
     struct Kind {
@@ -682,7 +749,7 @@ fn read_daemon(body: &str) -> serde_json::Result<Push<'_>> {
         let m: ChatEvents = serde_json::from_str(body)?;
         // Validate the entire update before replacing any stored history.
         for event in &m.events.0 {
-            serde_json::from_str::<chauffeur_protocol::events::EventEnvelope>(event.get())?;
+            read_event(event.get(), &m.chat)?;
         }
         return Ok(Push::Events {
             history: kind == "history",

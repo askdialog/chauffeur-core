@@ -60,6 +60,41 @@ impl Files {
                 error.to_string()
             })
     }
+    /// Where a file waits while it arrives; `clear_pending` takes what a stop left there.
+    pub(crate) fn incoming(&self) -> std::io::Result<Incoming> {
+        std::fs::create_dir_all(&self.root)?;
+        Ok(Incoming(
+            self.root.join(format!(".{}.tmp", crate::random_hex(16))),
+        ))
+    }
+
+    /// Gives a file received whole its place in the share.
+    pub(crate) fn keep(&self, from: &Incoming, share_id: &str, file: &str) -> Result<(), String> {
+        let path = self
+            .file_path(share_id, file)
+            .ok_or_else(|| format!("{file} is not a path inside the design folder"))?;
+        Self::place(from, path)
+    }
+
+    pub(crate) fn keep_preview(&self, from: &Incoming, share_id: &str) -> Result<(), String> {
+        use std::io::Read;
+        let mut start = [0; PNG_SIGNATURE.len()];
+        let read = std::fs::File::open(&from.0).and_then(|mut f| f.read_exact(&mut start));
+        if read.is_err() || start != *PNG_SIGNATURE {
+            return Err("a preview is a PNG".into());
+        }
+        Self::place(
+            from,
+            self.preview_path(share_id).ok_or("not a share's folder")?,
+        )
+    }
+
+    fn place(from: &Incoming, path: PathBuf) -> Result<(), String> {
+        let parent = path.parent().ok_or("a file needs a folder")?;
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        std::fs::rename(&from.0, path).map_err(|error| error.to_string())
+    }
+
     pub fn new(data_dir: &Path) -> Files {
         Files {
             root: data_dir.join("shares"),
@@ -382,4 +417,13 @@ fn temporary_files_last_only_for_the_write() {
     std::fs::write(root.join("keep.tmp"), b"x").unwrap();
     files.clear_pending();
     assert_eq!(files.bytes("ab"), 1);
+}
+
+/// A file on its way in: gone with the request, unless it was given its place.
+pub(crate) struct Incoming(pub(crate) PathBuf);
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }

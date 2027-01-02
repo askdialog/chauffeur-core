@@ -425,11 +425,11 @@ pub async fn daemon_socket(
     };
 
     let id = service.next_connection();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ToDaemon>();
+    let (tx, mut rx) = mpsc::channel::<ToDaemon>(64);
     let mut follow = service.with_live(&share_id, |live| {
         live.follow.owners(&identity.author(), BTreeMap::new());
         if let Some((_, old)) = live.daemon.replace((id, tx)) {
-            let _ = old.send(ToDaemon::Refused {
+            let _ = old.try_send(ToDaemon::Refused {
                 reason: "Another connection of this daemon took the share over".into(),
             });
         }
@@ -470,6 +470,7 @@ pub async fn daemon_socket(
             }
             outgoing = rx.recv() => {
                 let Some(message) = outgoing else { break };
+                if rx.is_closed() && !matches!(message,ToDaemon::Refused { .. }) {break;}
                 let last = matches!(message, ToDaemon::Refused { .. });
                 if socket.send(text(&message)).await.is_err() || last {
                     break;
@@ -562,7 +563,7 @@ fn leave_daemon(service: &Service, share_id: &str, id: u64) -> bool {
         if live
             .daemon
             .as_ref()
-            .is_some_and(|(current, _)| *current == id)
+            .is_none_or(|(current, _)| *current == id)
         {
             live.daemon = None;
             let before = live.follow.participants.len();
@@ -608,7 +609,14 @@ pub async fn reviewer_socket(
             return;
         }
     };
-    let Ok(room) = service.snapshot_room(&share_id, &identity, false).await else {
+    let Ok(share) = service.viewable(&share_id, &identity) else {
+        return;
+    };
+    let owner = share.owner.email;
+    let Ok(room) = service
+        .snapshot_room(&share_id, &owner, &identity, false)
+        .await
+    else {
         return;
     };
     let mut access = service.access.subscribe();
@@ -677,7 +685,7 @@ pub async fn reviewer_socket(
                 let (message, last, _room) = match update {
                     crate::PageUpdate::Message(message, last) => (message, last, None),
                     crate::PageUpdate::Refresh => {
-                        let Ok(room) = service.snapshot_room(&share_id, &identity, false).await else { break };
+                        let Ok(room) = service.snapshot_room(&share_id, &owner, &identity, false).await else { break };
                         let Ok(share) = service.viewable(&share_id, &identity) else { break };
                         let Ok(snapshot) = service.snapshot(&share, &identity) else { break };
                         let message = text(&ToReviewer::Snapshot { snapshot });

@@ -16,6 +16,8 @@ mod mail;
 mod mentions;
 mod moderation;
 mod quota;
+pub(crate) const PENDING_LIMIT: &str =
+    "This workspace has too many pending suggestions. Try again after the owner reviews some.";
 pub use moderation::Command;
 pub(crate) use quota::{Allowance, FULL, StorageFull};
 pub(crate) mod questions;
@@ -108,6 +110,22 @@ impl Store {
         Self::with(conn)
     }
 
+    pub(crate) fn invited_by_member(
+        &self,
+        reader: &crate::Identity,
+        domain: &str,
+    ) -> rusqlite::Result<bool> {
+        self.conn.lock().unwrap().prepare_cached(
+            "SELECT 1 FROM shares s JOIN verified_domains d ON d.email=s.owner_email
+              WHERE s.stopped_at IS NULL AND d.domain=?1 AND
+              (s.team_domain=?2 OR EXISTS (SELECT 1 FROM reviewers r WHERE r.share_id=s.id AND r.email=?3))
+             UNION ALL
+             SELECT 1 FROM workspace_shares s JOIN verified_domains d ON d.email=s.owner_email
+              WHERE s.stopped_at IS NULL AND d.domain=?1 AND
+              (s.team_domain=?2 OR EXISTS (SELECT 1 FROM workspace_guests g WHERE g.share_id=s.id AND g.email=?3))"
+        )?.exists(params![domain,reader.hd,reader.email])
+    }
+
     pub fn open_in_memory() -> anyhow::Result<Store> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
@@ -153,6 +171,7 @@ impl Store {
             }
         }
         conn.execute_batch(workspace::KEEP_BYTES)?;
+        conn.execute_batch(workspace::SUGGESTION_BYTES)?;
         for (table, comments) in [
             ("shares", "comments"),
             ("workspace_shares", "workspace_comments"),

@@ -33,6 +33,7 @@ type Ask = Arc<dyn Fn() -> BoxFuture<'static, Option<Place>> + Send + Sync>;
 
 #[derive(Default)]
 pub struct Meter {
+    pub(crate) load: crate::pressure::Connection,
     since: AtomicUsize,
     chunks: std::sync::atomic::AtomicBool,
     ask: Mutex<Option<Ask>>,
@@ -60,6 +61,7 @@ impl MeterHandle {
     }
 
     pub(crate) fn free(&self) {
+        self.0.load.protect(true);
         *self.0.ask.lock().unwrap() = None;
     }
 
@@ -190,6 +192,7 @@ impl AsyncRead for Metered {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        this.meter.load.reading(cx)?;
         let late = || Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
         if this.meter.since.load(Ordering::Relaxed) > FREE {
             let ask = this.meter.ask.lock().unwrap().clone();
@@ -248,6 +251,7 @@ impl AsyncWrite for Metered {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        self.meter.load.writing(cx)?;
         let result = Pin::new(&mut self.io).poll_write(cx, buf);
         self.progress(cx, result)
     }
@@ -257,6 +261,7 @@ impl AsyncWrite for Metered {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
+        self.meter.load.writing(cx)?;
         let result = Pin::new(&mut self.io).poll_write_vectored(cx, bufs);
         self.progress(cx, result)
     }

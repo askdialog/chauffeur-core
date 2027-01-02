@@ -14,7 +14,7 @@ use chauffeur_protocol::design_share::{
     ToMentionsDaemon, ToReviewer,
 };
 use chauffeur_protocol::workspace_share::{ShareComment, ToGuest};
-use tokio::sync::mpsc;
+use tokio::sync::broadcast;
 
 use crate::store::{ShareRow, WantedDigest, WantedMention, WorkspaceShareRow};
 use crate::{Identity, Service, first_name, now_ms};
@@ -271,8 +271,7 @@ fn excerpt(text: &str) -> String {
 /// A signed-in daemon listening for its user's mentions.
 pub(crate) struct UserConnection {
     id: u64,
-    identity: Identity,
-    tx: mpsc::UnboundedSender<ToMentionsDaemon>,
+    tx: crate::PageSender,
 }
 
 impl Service {
@@ -549,7 +548,7 @@ impl Service {
                     )
                 }
             };
-            let connections: Vec<mpsc::UnboundedSender<ToMentionsDaemon>> = self
+            let connections: Vec<crate::PageSender> = self
                 .users
                 .lock()
                 .unwrap()
@@ -569,6 +568,7 @@ impl Service {
                     authors: digest.authors,
                 }],
             };
+            let message = crate::page_update(&message, false);
             for tx in connections {
                 let _ = tx.send(message.clone());
             }
@@ -592,19 +592,9 @@ impl Service {
 
     /// Each connected daemon of these users hears of their mentions, whole.
     pub(crate) fn tell_users(&self, emails: &HashSet<String>) {
-        let connections: Vec<(Identity, mpsc::UnboundedSender<ToMentionsDaemon>)> = {
-            let users = self.users.lock().unwrap();
-            emails
-                .iter()
-                .filter_map(|email| users.get(email))
-                .flatten()
-                .map(|c| (c.identity.clone(), c.tx.clone()))
-                .collect()
-        };
-        for (identity, tx) in connections {
-            let _ = tx.send(ToMentionsDaemon::Mentions {
-                mentions: self.mentions_for(&identity),
-            });
+        let users = self.users.lock().unwrap();
+        for connection in emails.iter().filter_map(|email| users.get(email)).flatten() {
+            let _ = connection.tx.send(crate::PageUpdate::Refresh);
         }
     }
 }
@@ -619,7 +609,12 @@ fn text<T: serde::Serialize>(message: &T) -> Message {
 
 /// A signed-in daemon: a Hello with its user's Google ID token first; then their mentions, whole,
 /// at once and after each change; mentions read from the app come up.
-pub async fn user_socket(service: Arc<Service>, mut socket: WebSocket, room: Option<crate::Room>) {
+pub async fn user_socket(
+    service: Arc<Service>,
+    mut socket: WebSocket,
+    room: Option<crate::Room>,
+    meter: Option<crate::meter::MeterHandle>,
+) {
     let refused = |reason: String| text(&ToMentionsDaemon::Refused { reason });
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
 
@@ -653,29 +648,26 @@ pub async fn user_socket(service: Arc<Service>, mut socket: WebSocket, room: Opt
         }
     };
 
+    if let Some(m) = meter {
+        m.0.load
+            .protect(identity.hd.is_some() && identity.hd == service.config.member_domain);
+    }
     drop(first);
     drop(room);
-    let Ok(_reservation) = service.account_room(&identity, 1).await else {
-        return;
-    };
     let mut access = service.access.subscribe();
     if let Err(error) = service.account_generation(&identity.email) {
         let _ = socket.send(refused(error.1)).await;
         return;
     }
     let id = service.next_connection();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ToMentionsDaemon>();
+    let (tx, mut rx) = broadcast::channel(8);
     service
         .users
         .lock()
         .unwrap()
         .entry(identity.email.clone())
         .or_default()
-        .push(UserConnection {
-            id,
-            identity: identity.clone(),
-            tx,
-        });
+        .push(UserConnection { id, tx });
     let first = ToMentionsDaemon::Mentions {
         mentions: service.mentions_for(&identity),
     };
@@ -691,8 +683,12 @@ pub async fn user_socket(service: Arc<Service>, mut socket: WebSocket, room: Opt
                     if socket.send(text(&ToMentionsDaemon::Mentions { mentions: service.mentions_for(&identity) })).await.is_err() { break; }
                 }
                 outgoing = rx.recv() => {
-                    let Some(message) = outgoing else { break };
-                    if socket.send(text(&message)).await.is_err() {
+                    let message=match outgoing {
+                        Ok(crate::PageUpdate::Message(message,_))=>message,
+                        Ok(crate::PageUpdate::Refresh)=>text(&ToMentionsDaemon::Mentions {mentions:service.mentions_for(&identity)}),
+                        Err(_)=>break,
+                    };
+                    if socket.send(message).await.is_err() {
                         break;
                     }
                 }

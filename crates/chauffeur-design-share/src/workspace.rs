@@ -40,7 +40,7 @@ pub const NOTE_MAX: usize = 1024 * 1024;
 /// Who is connected to a workspace share now.
 #[derive(Default)]
 pub struct Live {
-    pub(crate) daemon: Option<(u64, mpsc::UnboundedSender<ToWorkspaceDaemon>)>,
+    pub(crate) daemon: Option<(u64, mpsc::Sender<ToWorkspaceDaemon>)>,
     pub(crate) guests: Vec<GuestConnection>,
 }
 
@@ -460,9 +460,13 @@ impl Service {
     }
 
     pub(crate) fn tell_workspace_daemon(&self, id: &str, message: ToWorkspaceDaemon) {
-        let live = self.workspace_live.lock().unwrap();
-        if let Some((_, tx)) = live.get(id).and_then(|l| l.daemon.as_ref()) {
-            let _ = tx.send(message);
+        let mut live = self.workspace_live.lock().unwrap();
+        if let Some(l) = live.get_mut(id)
+            && let Some((_, tx)) = &l.daemon
+            && (crate::bounded_json(&message, crate::MAX_JSON).is_none()
+                || tx.try_send(message).is_err())
+        {
+            l.daemon = None;
         }
     }
 
@@ -470,13 +474,14 @@ impl Service {
     /// share's mentions follow them.
     pub(crate) fn workspace_comments_changed(&self, id: &str) {
         if let Ok(comments) = self.store.workspace_comments(id) {
-            self.tell_guests(
+            self.tell_guests(id, &ToGuest::Comments { comments });
+            // The connection reads them when it sends them: none waits in its queue.
+            self.tell_workspace_daemon(
                 id,
-                &ToGuest::Comments {
-                    comments: comments.clone(),
+                ToWorkspaceDaemon::Comments {
+                    comments: Vec::new(),
                 },
             );
-            self.tell_workspace_daemon(id, ToWorkspaceDaemon::Comments { comments });
         }
         self.sync_workspace_mentions(id);
     }
@@ -723,8 +728,8 @@ pub(crate) async fn snapshot(
     UrlPath(id): UrlPath<String>,
 ) -> Result<Response, Reject> {
     let identity = service.viewer_identity(&headers).await?;
-    service.workspace_viewable(&id, &identity)?;
-    let room = service.snapshot_room(&id, &identity, true).await?;
+    let owner = service.workspace_viewable(&id, &identity)?.0.owner.email;
+    let room = service.snapshot_room(&id, &owner, &identity, true).await?;
     let (share, role) = service.workspace_viewable(&id, &identity)?;
     crate::held_json(service.workspace_snapshot(&share, &identity, role)?, room)
 }
@@ -744,14 +749,20 @@ pub(crate) async fn chat_events(
             "This chat is not in the shared workspace".into(),
         ));
     }
+    let room = service
+        .reading_room(&identity, &share.owner.email, 5)
+        .await?;
     let stream = futures_util::stream::try_unfold(
-        (service, id, chat, None, false),
-        |(service, id, chat, after, done)| async move {
+        (service, id, chat, None, false, room),
+        |(service, id, chat, after, done, room)| async move {
             if done {
                 return Ok::<_, anyhow::Error>(None);
             }
             let (bytes, next) = service.store.event_page(&id, &chat, after)?;
-            Ok(Some((bytes, (service, id, chat, next, next.is_none()))))
+            Ok(Some((
+                bytes,
+                (service, id, chat, next, next.is_none(), room),
+            )))
         },
     );
     Ok((

@@ -48,6 +48,7 @@ mod mentions;
 pub mod meter;
 mod mobile;
 mod moderation;
+mod pressure;
 pub use moderation::Policies;
 mod questions;
 mod render;
@@ -75,15 +76,32 @@ enum PageUpdate {
     Message(axum::extract::ws::Message, bool),
 }
 type PageSender = tokio::sync::broadcast::Sender<PageUpdate>;
+/// A queue holds at most 64 small daemon messages or eight page updates.
+/// Large page changes become a request to read the current snapshot.
+fn bounded_json(value: &impl Serialize, limit: usize) -> Option<String> {
+    struct Buffer(Vec<u8>, usize);
+    impl std::io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > self.1 - self.0.len() {
+                return Err(std::io::ErrorKind::FileTooLarge.into());
+            }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut buffer = Buffer(Vec::new(), limit);
+    serde_json::to_writer(&mut buffer, value).ok()?;
+    String::from_utf8(buffer.0).ok()
+}
+
 fn page_update(value: &impl Serialize, last: bool) -> PageUpdate {
-    PageUpdate::Message(
-        axum::extract::ws::Message::Text(
-            serde_json::to_string(value)
-                .expect("page messages serialize")
-                .into(),
-        ),
-        last,
-    )
+    let Some(json) = bounded_json(value, MAX_UPDATE) else {
+        return PageUpdate::Refresh;
+    };
+    PageUpdate::Message(axum::extract::ws::Message::Text(json.into()), last)
 }
 
 const MB: u64 = 1024 * 1024;
@@ -96,6 +114,11 @@ const DISK_KEPT: u64 = 2 * 1024 * MB;
 /// What the daemons that have not said who they are yet may make the service hold, together.
 const UNKNOWN_MB: usize = 96;
 const OUTSIDE_MB: usize = 96;
+const READING_MB: usize = 64;
+/// A JSON body, at most: a file and a preview are read on their own.
+const MAX_JSON: usize = 128 * 1024;
+/// What a page hears at once, at most: past it, it reads the share again.
+const MAX_UPDATE: usize = 256 * 1024;
 type Room = (OwnedSemaphorePermit, Option<OwnedSemaphorePermit>);
 /// How long such a daemon waits for its turn.
 const ROOM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -205,6 +228,7 @@ pub struct Config {
 }
 
 pub struct Service {
+    pressure: pressure::Pressure,
     policies: Policies,
     access: tokio::sync::broadcast::Sender<Option<String>>,
     auth: Auth,
@@ -225,6 +249,8 @@ pub struct Service {
     pages: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     discussions: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     outside_mb: Arc<Semaphore>,
+    /// What is being read of the shares of owners who are not members.
+    reading_mb: Arc<Semaphore>,
     accounts: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     unknown_mb: Arc<Semaphore>,
 }
@@ -232,7 +258,7 @@ pub struct Service {
 /// Who is connected to a share now.
 #[derive(Default)]
 struct Live {
-    daemon: Option<(u64, mpsc::UnboundedSender<ToDaemon>)>,
+    daemon: Option<(u64, mpsc::Sender<ToDaemon>)>,
     reviewers: Vec<ReviewerConnection>,
     follow: ws::Follow,
 }
@@ -298,6 +324,7 @@ impl Service {
             }
         }
         Arc::new(Service {
+            pressure: Default::default(),
             policies,
             access: tokio::sync::broadcast::channel(32).0,
             auth,
@@ -317,12 +344,14 @@ impl Service {
             pages: Mutex::default(),
             discussions: Mutex::default(),
             outside_mb: Arc::new(Semaphore::new(OUTSIDE_MB)),
+            reading_mb: Arc::new(Semaphore::new(READING_MB)),
             unknown_mb: Arc::new(Semaphore::new(UNKNOWN_MB)),
         })
     }
 
     pub fn router(self: &Arc<Service>) -> Router {
         self.watch_access();
+        pressure::watch(self);
         Router::new()
             .route(
                 "/v1/{kind}/{id}/report",
@@ -409,8 +438,11 @@ impl Service {
             .route("/v1/shares/{id}/preview", axum::routing::put(put_preview))
             .route("/w/{id}", get(page))
             .route("/assets/{*path}", get(asset))
-            // File and preview uploads read Body directly with their own limits.
-            .layer(axum::extract::DefaultBodyLimit::max(128 * 1024))
+            .layer(axum::extract::DefaultBodyLimit::max(MAX_JSON))
+            .layer(axum::middleware::from_fn_with_state(
+                self.clone(),
+                pressure::admit,
+            ))
             .with_state(self.clone())
     }
 
@@ -457,6 +489,9 @@ impl Service {
             .account(&identity.email)
             .map_err(|e| internal(e).1)?
             .0;
+        if identity.hd.is_some() && identity.hd == self.config.member_domain {
+            pressure::prioritize();
+        }
         Ok(identity)
     }
 
@@ -489,9 +524,8 @@ impl Service {
             let identity = self.bearer(headers).await?;
             if self.current(&identity).is_ok() {
                 // Mentions listeners and small hellos do not occupy transfer space.
-                if mb == 1 && !(identity.hd.is_some() && identity.hd == self.config.member_domain) {
-                    let pool = Self::pool(&self.accounts, &identity.email, 64);
-                    return Ok(Some((Self::reserve(pool, mb).await?, None)));
+                if mb == 1 {
+                    return self.own_room(&identity, mb).await;
                 }
                 return self.account_room(&identity, mb).await;
             }
@@ -517,9 +551,39 @@ impl Service {
         })
     }
 
+    /// A place of the account's own allowance: what goes through the disk, a connection that only
+    /// listens. Nobody else waits for it.
+    async fn own_room(&self, identity: &Identity, mb: u32) -> Result<Option<Room>, Reject> {
+        if identity.hd.is_some() && identity.hd == self.config.member_domain {
+            return Ok(None);
+        }
+        let pool = Self::pool(&self.accounts, &identity.email, 64);
+        Ok(Some((Self::reserve(pool, mb).await?, None)))
+    }
+
+    /// A place to read `owner`'s share. What a member shares only counts against its reader:
+    /// strangers never keep a guest of the team waiting.
+    async fn reading_room(
+        &self,
+        identity: &Identity,
+        owner: &str,
+        mb: u32,
+    ) -> Result<Option<Room>, Reject> {
+        let Some((account, _)) = self.own_room(identity, mb).await? else {
+            return Ok(None);
+        };
+        let shared = if self.member(owner) {
+            None
+        } else {
+            Some(Self::reserve(self.reading_mb.clone(), mb).await?)
+        };
+        Ok(Some((account, shared)))
+    }
+
     async fn snapshot_room(
         &self,
         id: &str,
+        owner: &str,
         identity: &Identity,
         workspace: bool,
     ) -> Result<Option<Room>, Reject> {
@@ -529,8 +593,8 @@ impl Service {
             self.store.comment_bytes(id)
         }
         .map_err(internal)?;
-        self.account_room(identity, megabytes(size.min(64 * MB) as usize).max(4))
-            .await
+        let mb = megabytes(size.min(64 * MB) as usize).max(4);
+        self.reading_room(identity, owner, mb).await
     }
     fn page(&self, reader: &Identity) -> Result<Option<OwnedSemaphorePermit>, Reject> {
         if reader.hd.is_some() && reader.hd == self.config.member_domain {
@@ -798,9 +862,13 @@ impl Service {
     }
 
     pub(crate) fn tell_daemon(&self, share_id: &str, message: ToDaemon) {
-        let live = self.live.lock().unwrap();
-        if let Some((_, tx)) = live.get(share_id).and_then(|l| l.daemon.as_ref()) {
-            let _ = tx.send(message);
+        let mut live = self.live.lock().unwrap();
+        if let Some(l) = live.get_mut(share_id)
+            && let Some((_, tx)) = &l.daemon
+            && (crate::bounded_json(&message, crate::MAX_JSON).is_none()
+                || tx.try_send(message).is_err())
+        {
+            l.daemon = None;
         }
     }
 
@@ -1264,16 +1332,6 @@ async fn delete_share(
     Ok(Json(service.status(&share)))
 }
 
-/// A request's body, `max` bytes at most: read once its sender is known, never before.
-async fn read(body: Body, max: usize) -> Result<Bytes, Reject> {
-    axum::body::to_bytes(body, max).await.map_err(|_| {
-        Reject(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!("A file is at most {} MB", max / 1024 / 1024),
-        )
-    })
-}
-
 /// Decide from the headers, then let the transport finish a bounded upload already
 /// in flight. Keeping the body open lets the sender read the refusal on HTTP/1.
 fn refuse_upload(body: Body, reason: String) -> Reject {
@@ -1294,7 +1352,8 @@ fn refuse_upload(body: Body, reason: String) -> Reject {
     Reject(StatusCode::INSUFFICIENT_STORAGE, reason)
 }
 
-/// Keep the reservation until the caller has finished with the bytes.
+/// Receives a file on the disk, a piece at a time: what it weighs never waits in memory. One that
+/// stops arriving is given up.
 async fn read_upload(
     service: &Service,
     sender: &Identity,
@@ -1303,7 +1362,7 @@ async fn read_upload(
     destination: Option<&std::path::Path>,
     body: Body,
     max: usize,
-) -> Result<(Bytes, Option<Room>), Reject> {
+) -> Result<(files::Incoming, u64, Option<Room>), Reject> {
     let old = destination
         .and_then(|path| path.metadata().ok())
         .map_or(0, |m| m.len());
@@ -1327,22 +1386,59 @@ async fn read_upload(
         }
     }
     let reservation = service
-        .account_room(sender, megabytes(max.min(size as usize)).max(1))
+        .own_room(sender, megabytes(max.min(size as usize)).max(1))
         .await?;
-    let bytes = read(body, max.min(size as usize)).await.map_err(|e| {
-        if max == MB as usize {
+    let too_large = || {
+        Reject(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            if max == MB as usize {
+                "canvas.json must be 1 MB or smaller".into()
+            } else {
+                format!("A file is at most {} MB", max / 1024 / 1024)
+            },
+        )
+    };
+    if headers.contains_key(header::CONTENT_LENGTH) && size > max as u64 {
+        let rejection = too_large();
+        let _ = refuse_upload(body, rejection.1.clone());
+        return Err(rejection);
+    }
+    let incoming = service.files.incoming().map_err(internal)?;
+    let mut file =
+        tokio::fs::File::from_std(std::fs::File::create_new(&incoming.0).map_err(internal)?);
+    let mut received = 0;
+    let mut pieces = body.into_data_stream();
+    loop {
+        use futures_util::StreamExt;
+        use tokio::io::AsyncWriteExt;
+        let Ok(piece) = tokio::time::timeout(Duration::from_secs(60), pieces.next()).await else {
+            return Err(Reject(
+                StatusCode::REQUEST_TIMEOUT,
+                "The file stopped arriving".into(),
+            ));
+        };
+        let Some(piece) = piece else { break };
+        let piece = piece.map_err(|_| {
             Reject(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "canvas.json must be 1 MB or smaller".into(),
+                StatusCode::BAD_REQUEST,
+                "The file did not arrive whole".into(),
             )
-        } else {
-            e
+        })?;
+        received += piece.len() as u64;
+        if received > max as u64 {
+            return Err(too_large());
         }
-    })?;
+        file.write_all(&piece).await.map_err(internal)?;
+    }
+    {
+        use tokio::io::AsyncWriteExt;
+        file.flush().await.map_err(internal)?;
+    }
+    drop(file);
     if service.share(&share.id)?.stopped() {
         return Err(Reject(StatusCode::GONE, service.stopped_reason(&share.id)));
     }
-    Ok((bytes, reservation))
+    Ok((incoming, received, reservation))
 }
 
 async fn put_file(
@@ -1356,7 +1452,7 @@ async fn put_file(
         return Err(Reject(StatusCode::GONE, service.stopped_reason(&id)));
     }
     let destination = service.files.file_path(&id, &path);
-    let (body, _reservation) = read_upload(
+    let (body, size, _reservation) = read_upload(
         &service,
         &sender,
         &share,
@@ -1370,13 +1466,11 @@ async fn put_file(
         },
     )
     .await?;
-    service.store.change_file(
-        &id,
-        &share.owner.email,
-        destination,
-        body.len() as u64,
-        || service.files.write(&id, &path, &body),
-    )?;
+    service
+        .store
+        .change_file(&id, &share.owner.email, destination, size, || {
+            service.files.keep(&body, &id, &path)
+        })?;
     service.store.touch_push(&id, now_ms()).map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1402,6 +1496,7 @@ async fn delete_file(
 async fn mentions_upgrade(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
+    meter: Option<axum::Extension<axum::extract::ConnectInfo<meter::MeterHandle>>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Reject> {
     let room = service.admit(&headers, 1).await?;
@@ -1409,7 +1504,9 @@ async fn mentions_upgrade(
         .read_buffer_size(4 * 1024)
         .max_message_size(mentions::MAX_MESSAGE)
         .max_frame_size(mentions::MAX_MESSAGE)
-        .on_upgrade(move |socket| mentions::user_socket(service, socket, room)))
+        .on_upgrade(move |socket| {
+            mentions::user_socket(service, socket, room, meter.map(|m| m.0.0))
+        }))
 }
 
 async fn daemon_upgrade(
@@ -1534,11 +1631,9 @@ async fn snapshot(
     UrlPath(id): UrlPath<String>,
 ) -> Result<Response, Reject> {
     let identity = service.viewer_identity(&headers).await?;
-    service.viewable(&id, &identity)?;
+    let owner = service.viewable(&id, &identity)?.owner.email;
     let size = service.store.comment_bytes(&id).map_err(internal)?;
-    let room = service
-        .account_room(&identity, megabytes(size.min(64 * MB) as usize).max(4))
-        .await?;
+    let room = service.snapshot_room(&id, &owner, &identity, false).await?;
     if size <= 4 * MB {
         let share = service.viewable(&id, &identity)?;
         return held_json(service.snapshot(&share, &identity)?, room);
@@ -1581,10 +1676,12 @@ async fn canvas(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
-) -> Result<Json<CanvasResult>, Reject> {
+) -> Result<Response, Reject> {
     let identity = service.viewer_identity(&headers).await?;
+    let owner = service.viewable(&id, &identity)?.owner.email;
+    let room = service.reading_room(&identity, &owner, 4).await?;
     let share = service.viewable(&id, &identity)?;
-    Ok(Json(service.render_canvas(&share.id, &identity)))
+    held_json(service.render_canvas(&share.id, &identity), room)
 }
 
 fn require_frame(headers: &HeaderMap) -> Result<(), Reject> {
@@ -1640,7 +1737,8 @@ fn stream_file(bytes: std::fs::File, suffix: Vec<u8>) -> Body {
     let stream =
         futures_util::stream::try_unfold((file, suffix), |(mut file, mut suffix)| async move {
             use tokio::io::AsyncReadExt;
-            let mut part = vec![0; 32 * 1024];
+            // The server keeps up to sixteen pieces ahead of a slow reader: small ones.
+            let mut part = vec![0; 8 * 1024];
             let n = file.read(&mut part).await?;
             part.truncate(n);
             if n == 0 {
@@ -1788,7 +1886,7 @@ async fn put_preview(
         ));
     }
     let destination = service.files.preview_path(&id);
-    let (body, _reservation) = read_upload(
+    let (body, size, _reservation) = read_upload(
         &service,
         &sender,
         &share,
@@ -1798,13 +1896,11 @@ async fn put_preview(
         files::MAX_PREVIEW_BYTES,
     )
     .await?;
-    service.store.change_file(
-        &id,
-        &share.owner.email,
-        destination,
-        body.len() as u64,
-        || service.files.write_preview(&id, &body),
-    )?;
+    service
+        .store
+        .change_file(&id, &share.owner.email, destination, size, || {
+            service.files.keep_preview(&body, &id)
+        })?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1821,25 +1917,19 @@ async fn asset(State(service): State<Arc<Service>>, UrlPath(path): UrlPath<Strin
     let Some(media_type) = files::content_type(&file) else {
         return not_found();
     };
-    let Ok(file) = tokio::fs::File::open(file).await else {
-        return not_found();
-    };
-    let Ok(meta) = file.metadata().await else {
-        return not_found();
-    };
-    if !meta.is_file() {
-        return not_found();
+    let opened = std::fs::File::open(&file).and_then(|f| Ok((f.metadata()?, f)));
+    match opened {
+        Ok((meta, file)) if meta.is_file() => (
+            [
+                (header::CONTENT_LENGTH, meta.len().to_string().as_str()),
+                (header::CONTENT_TYPE, media_type),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            ],
+            stream_file(file, Vec::new()),
+        )
+            .into_response(),
+        _ => not_found(),
     }
-    let length = meta.len().to_string();
-    (
-        [
-            (header::CONTENT_TYPE, media_type),
-            (header::CONTENT_LENGTH, length.as_str()),
-            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-        ],
-        Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file, 8192)),
-    )
-        .into_response()
 }
 
 /// Where the data lives: the SQLite file and the shares' files.
@@ -2161,6 +2251,209 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn mention_listeners_release_capacity_and_team_listeners_stay_online() {
+        use crate::meter::{MeterHandle, MeteredListener};
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let (_dir, s) = service(Auth::InsecureDev);
+        s.pressure.watching_for_test();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v1/mentions/daemon", listener.local_addr().unwrap());
+        let app = s.router();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                MeteredListener(listener),
+                app.into_make_service_with_connect_info::<MeterHandle>(),
+            )
+            .await
+            .unwrap();
+        });
+        let listen = |email: &'static str| {
+            let url = url.clone();
+            async move {
+                let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+                let hello = chauffeur_protocol::design_share::FromMentionsDaemon::Hello {
+                    id_token: format!("dev:{email}"),
+                    version: SHARE_PROTOCOL_VERSION,
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                assert!(ws.next().await.unwrap().unwrap().is_text());
+                ws
+            }
+        };
+        let mut team = listen("user@example.com").await;
+        let mut outside = listen("user@gmail.com").await;
+        assert_eq!(s.outside_mb.available_permits(), OUTSIDE_MB);
+        assert_eq!(s.unknown_mb.available_permits(), UNKNOWN_MB);
+        assert_eq!(
+            Service::pool(&s.accounts, "user@gmail.com", 64).available_permits(),
+            64
+        );
+        s.pressure.sample(82, 100);
+        let end = tokio::time::timeout(Duration::from_secs(2), outside.next())
+            .await
+            .unwrap();
+        assert!(!matches!(end, Some(Ok(Message::Text(_)))));
+        team.send(Message::Ping(Vec::new().into())).await.unwrap();
+        let pong = tokio::time::timeout(Duration::from_secs(2), team.next())
+            .await
+            .unwrap();
+        assert!(matches!(pong, Some(Ok(Message::Pong(_)))));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn guests_of_team_shares_read_while_public_requests_wait() {
+        use crate::meter::{MeterHandle, MeteredListener};
+        let (_dir, s) = service(Auth::InsecureDev);
+        let owner = s
+            .identity_from_token("dev:owner@example.com")
+            .await
+            .unwrap();
+        let guest = Identity::new("guest@example.org", None);
+        s.store
+            .create_share(
+                "ab",
+                &owner.author(),
+                "Design",
+                std::slice::from_ref(&guest.email),
+                None,
+                1,
+            )
+            .unwrap();
+        s.store
+            .create_workspace_share("cd", &owner.author(), "Workspace", &[], None, 1)
+            .unwrap();
+        let _reads = s.reading_mb.clone().acquire_many_owned(64).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        s.pressure.watching_for_test();
+        let app = s.router();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                MeteredListener(listener),
+                app.into_make_service_with_connect_info::<MeterHandle>(),
+            )
+            .await
+            .unwrap();
+        });
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let outside = format!("{url}/v1/config");
+        s.pressure.sample(67, 100);
+        let response = http.get(&outside).send().await.unwrap();
+        assert_eq!(response.status(), 503);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap()["error"],
+            "Try again in a moment"
+        );
+        assert_eq!(
+            http.get(&outside)
+                .bearer_auth("dev:reader@example.org")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            503
+        );
+        assert_eq!(
+            http.get(format!("{url}/v1/shares"))
+                .bearer_auth("dev:owner@example.com")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        let cookie = s.sessions.issue(&guest, None);
+        assert_eq!(
+            http.get(&outside)
+                .header("cookie", &cookie)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        for path in [
+            "shares/ab/snapshot",
+            "shares/ab/canvas",
+            "workspace-shares/cd/about",
+        ] {
+            let now = std::time::Instant::now();
+            let response = http
+                .get(format!("{url}/v1/{path}"))
+                .header("cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            response.bytes().await.unwrap();
+            eprintln!("{path} took {:?}", now.elapsed());
+            assert!(now.elapsed() < Duration::from_secs(2));
+        }
+        s.pressure.sample(64, 100);
+        assert_eq!(http.get(&outside).send().await.unwrap().status(), 200);
+        server.abort();
+    }
+
+    #[test]
+    fn large_updates_refresh_pages_and_close_daemon_queues() {
+        let (_dir, s) = service(Auth::InsecureDev);
+        assert!(matches!(
+            page_update(&"a".repeat(MAX_UPDATE), false),
+            PageUpdate::Refresh
+        ));
+        assert!(matches!(
+            page_update(&"a".repeat(MAX_UPDATE - 2), false),
+            PageUpdate::Message(_, false)
+        ));
+        for size in [1, MAX_JSON] {
+            let (tx, rx) = mpsc::channel(1);
+            s.with_live("ab", |live| live.daemon = Some((1, tx)));
+            let send = || {
+                s.tell_daemon(
+                    "ab",
+                    ToDaemon::Viewers {
+                        viewers: vec!["x".repeat(size)],
+                    },
+                )
+            };
+            send();
+            if size == 1 {
+                assert!(!rx.is_closed());
+                send();
+            }
+            assert!(rx.is_closed());
+        }
+    }
+
+    #[test]
+    fn long_events_keep_their_place_in_history() {
+        let envelope = serde_json::json!({"seq":7,"ts":"2027-01-01T10:00:00Z",
+            "event":{"scope":"chat","workspace_id":"w","chat_id":"c",
+                "event":{"type":"assistant_text","message_id":"m","text":"ok"}}});
+        let mut json = envelope.to_string();
+        json.push_str(&" ".repeat(4 * 1024 * 1024 - json.len()));
+        let read = |json: &str| {
+            serde_json::to_value(workspace_ws::read_event(json, "c").unwrap()).unwrap()
+        };
+        assert_eq!(read(&json)["event"]["event"]["text"], "ok");
+        json.push(' ');
+        let result = read(&json);
+        assert_eq!(result["seq"], 7);
+        assert_eq!(result["ts"], envelope["ts"]);
+        assert_eq!(
+            result["event"]["event"]["text"],
+            "This part is too large to share"
+        );
+    }
+
     #[test]
     fn history_batches_preserve_order_and_validate_before_replacement() {
         let (_dir, service) = service(Auth::InsecureDev);
@@ -2212,6 +2505,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_interrupted_upload_leaves_no_temporary_copy() {
+        let (dir, s) = service(Auth::InsecureDev);
+        let sender = Identity::new("reader@example.org", None);
+        let share = s
+            .store
+            .create_share("ab", &sender.author(), "a", &[], None, 1)
+            .unwrap();
+        let chunks = futures_util::stream::iter([
+            Ok("first"),
+            Err(std::io::Error::from(std::io::ErrorKind::Interrupted)),
+        ]);
+        let result = read_upload(
+            &s,
+            &sender,
+            &share,
+            &HeaderMap::new(),
+            None,
+            Body::from_stream(chunks),
+            files::MAX_FILE_BYTES,
+        )
+        .await;
+        assert!(matches!(result, Err(Reject(StatusCode::BAD_REQUEST, _))));
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("shares"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[tokio::test]
     async fn small_uploads_reserve_only_the_declared_size() {
         let (_dir, s) = service(Auth::InsecureDev);
         let sender = Identity::new("reader@example.org", None);
@@ -2230,8 +2554,14 @@ mod tests {
             files::MAX_FILE_BYTES,
         )
         .await;
-        assert!(upload.is_ok());
-        assert_eq!(s.outside_mb.available_permits(), OUTSIDE_MB - 64);
+        let (file, len, _permit) = upload.unwrap();
+        assert_eq!(len, 1);
+        let path = file.0.clone();
+        assert_eq!(std::fs::read(&path).unwrap(), b"a");
+        drop(file);
+        assert!(!path.exists());
+        // A file goes through the disk: only its sender's own allowance counts it.
+        assert_eq!(s.outside_mb.available_permits(), OUTSIDE_MB - 63);
         drop(held);
     }
 
