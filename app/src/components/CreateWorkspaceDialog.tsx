@@ -65,6 +65,7 @@ import {
 import { offeredSections } from "@/lib/newWorkspaceSection";
 import { DictateButton } from "./chat/DictateButton";
 import { AttachButton, DropOverlay, ImageStrip, useImageAttachments } from "./chat/ImageAttachments";
+import { SpokenField } from "./chat/SpokenField";
 import { useSlashMenu } from "./chat/useSlashMenu";
 import { ModelPicker } from "./ModelPicker";
 import { DEFAULT_PERMISSION_MODE } from "@/lib/permissions";
@@ -555,15 +556,15 @@ function CreateForm({ onClose }: { onClose: () => void }) {
             {attachments.dropping && <DropOverlay />}
             {slash.menu}
             <ImageStrip images={attachments.images} reading={attachments.reading} onRemove={attachments.remove} className="px-3 pt-2.5" />
-            <textarea
+            <SpokenField
               {...proseFieldProps}
+              field={FIELD}
               ref={promptRef}
               autoFocus
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               onKeyDown={(e) => void slash.onKeyDown(e.nativeEvent)}
               onPaste={attachments.onPaste}
-              rows={4}
               placeholder={
                 shareLink
                   ? preview.state === "ready" && preview.preview.chats === 1
@@ -575,7 +576,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
                       ? "What do you want to understand?"
                       : "What should the agent do?"
               }
-              className="block min-h-[104px] w-full resize-none bg-transparent px-3 pt-[11px] pb-1.5 text-[13.5px] leading-normal text-fg placeholder:text-faint focus:outline-none"
+              className="h-[104px] text-[13.5px] *:px-3 [--above:11px]"
               data-testid="first-prompt"
             />
             <div className="flex items-center gap-1 px-1.5 pb-1.5">

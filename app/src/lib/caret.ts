@@ -15,6 +15,8 @@ export type Left = { text: string; start: number; end: number };
 export type Place = {
   /** Its message outlives its field: the words are written there all the same. */
   keeps: boolean;
+  /** What is understood of them so far is seen there, and is no part of the message. Not in a plain field, which holds nothing but text. */
+  show?: (soFar: string) => void;
   /** The user is done speaking: they go where the caret is now, over what is selected. */
   hold: () => void;
   write: (words: string) => void;
@@ -92,13 +94,21 @@ export function placeIn(field: HTMLTextAreaElement, { keep, example }: { keep?: 
       // Typed only with the keyboard in it. Lent to it, what the user writes elsewhere would lose it (a
       // name edited in place would end there), and a field behind a dialog does not take it: the
       // dialog's own would get the words.
-      if (document.activeElement !== field) return put(field, whole);
+      if (document.activeElement !== field) {
+        const low = end === text.length && field.scrollTop + field.clientHeight >= field.scrollHeight - 1;
+        put(field, whole);
+        // The end of a full message stays in sight, as with the keyboard in it.
+        if (low) field.scrollTop = field.scrollHeight;
+        return;
+      }
       const after = (at: number) => (at < start ? at : Math.max(at, end) + typed.length - (end - start));
       const caret = [after(field.selectionStart), after(field.selectionEnd)] as const;
       select(field, start, end);
       // Deprecated, but the one way to write in a field that its own ⌘Z knows of.
       if (!document.execCommand("insertText", false, typed)) put(field, whole);
       select(field, ...caret);
+      // WebKit does not bring it in sight in a field that is full.
+      if (caret[1] === whole.length) field.scrollTop = field.scrollHeight;
     },
     drop,
   };

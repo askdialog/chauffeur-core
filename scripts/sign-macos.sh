@@ -85,6 +85,11 @@ app() {
   # - app.plist: the camera and microphone of the Office's calls, and Apple events for the agents
   #   of a daemon the app started.
   sign "$macos/chauffeur"
+  if [[ -f "$macos/chauffeur-dictation" ]]; then
+    sign "$macos/libonnxruntime.dylib"
+    sign "$macos/libsherpa-onnx-c-api.dylib"
+    sign "$macos/chauffeur-dictation"
+  fi
   sign "$macos/chauffeurd" "$here/entitlements/daemon.plist"
   sign "$macos/chauffeur-sidecar" "$here/entitlements/bun.plist"
   sign "$macos/chauffeur-mobile-host" "$here/entitlements/bun.plist"

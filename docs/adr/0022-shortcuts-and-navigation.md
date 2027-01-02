@@ -1,7 +1,7 @@
 # 0022. Keyboard shortcuts, custom bindings and workspace history
 
 - **Date:** 2026-10-18 (also 2026-10-26, 2026-10-29)
-- **Status:** accepted; the Processes view's key gone with it ([run-button-replaces-processes](run-button-replaces-processes.md))
+- **Status:** accepted; the Processes view's key gone with it ([run-button-replaces-processes](run-button-replaces-processes.md)); ⌘D, reserved here, is dictation's by default ([dictation-where-one-writes](dictation-where-one-writes.md))
 
 ## Context
 

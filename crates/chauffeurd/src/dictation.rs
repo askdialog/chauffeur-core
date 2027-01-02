@@ -1,9 +1,12 @@
 //! Dictation: what the user says, written down by a model that runs on this computer
 //! (docs/adr/dictation-on-this-computer.md). The program and the model are downloaded when the user
-//! asks for them, checked, and put in place in one move: a folder that is there is whole. One process
-//! writes down one dictation, or a minute of a longer one, and is gone. The sound and the favoured
-//! words reach it through files erased before it starts; neither they nor the text are kept or logged.
+//! asks for them, checked, and put in place in one move: a folder that is there is whole. A bundled
+//! helper serves previews and the final text. Without it the downloaded program
+//! reads anonymous WAV files. Neither the voice, the favoured words nor the text
+//! are kept or logged.
 
+mod live;
+pub(crate) use live::CONNECTION;
 mod sound;
 mod words;
 
@@ -80,6 +83,9 @@ const CONFINED: &str = r#"(version 1)
 (allow file-read-metadata)
 (allow file-read*
     (subpath (param "FOLDER"))
+    (literal (param "PROGRAM"))
+    (literal (param "API"))
+    (literal (param "RUNTIME"))
     (subpath "/usr/lib")
     (subpath "/System/Library")
     (subpath "/System/Volumes/Preboot/Cryptexes")
@@ -176,6 +182,8 @@ fn pinned_for(os: &str, arch: &str) -> Option<Pinned> {
 /// How long it waits; tests wait less.
 #[derive(Clone, Copy, Debug)]
 pub struct Waits {
+    /// How long to keep the recognizer between previews.
+    pub idle: Duration,
     /// For more of a download, before its connection is taken for lost.
     pub stalled: Duration,
     /// Before it looks again whether the internet is back.
@@ -206,7 +214,9 @@ pub struct Dictation {
     assumed_free_space: Mutex<Option<u64>>,
     download: Mutex<Option<Download>>,
     /// Held by the dictation being written down, and by whoever replaces or deletes what does it.
-    turn: Arc<tokio::sync::Mutex<()>>,
+    turn: live::Turn,
+    waiting: Mutex<CancellationToken>,
+    helper_dir: Mutex<Option<PathBuf>>,
 }
 
 impl Dictation {
@@ -216,6 +226,7 @@ impl Dictation {
             http: reqwest::Client::new(),
             pinned: Mutex::new(pinned_for(std::env::consts::OS, std::env::consts::ARCH)),
             waits: Mutex::new(Waits {
+                idle: Duration::from_secs(10),
                 stalled: fetch::STALLED,
                 back: Duration::from_secs(15),
                 process: Duration::from_secs(120),
@@ -223,6 +234,8 @@ impl Dictation {
             assumed_free_space: Mutex::new(None),
             download: Mutex::new(None),
             turn: Arc::default(),
+            waiting: Mutex::default(),
+            helper_dir: Mutex::default(),
         }
     }
 
@@ -325,7 +338,8 @@ impl Dictation {
             finished.cancelled().await;
         }
         self.d().store.kv_delete(ASKED)?;
-        let _turn = self.turn.lock().await;
+        let mut turn = self.turn.lock().await;
+        live::stop(&mut turn).await;
         match std::fs::remove_dir_all(self.root()) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 let error = anyhow::Error::from(error);
@@ -410,7 +424,8 @@ impl Dictation {
         for file in pinned.files() {
             fetch::check(file, &partial.join(file.name())).await?;
         }
-        let turn = self.turn.clone().lock_owned().await;
+        let mut turn = self.turn.clone().lock_owned().await;
+        live::stop(&mut turn).await;
         let (d, pinned) = (self.d(), pinned.clone());
         // Once started it goes to its end, whoever waits for it: it keeps the turn meanwhile.
         tokio::task::spawn_blocking(move || {
@@ -482,7 +497,7 @@ impl Dictation {
         let asked = Instant::now();
         let heard = tokio::task::spawn_blocking(move || Heard::of(&params.audio));
         let heard = heard.await.context("cutting a dictation")??;
-        let _turn = self.turn.lock().await;
+        let mut turn = self.turn.lock().await;
         let folder = self.installed().ok_or_else(|| {
             Error::NotFound(
                 "What writes dictations down is not on this computer: download it first, in Settings."
@@ -490,12 +505,19 @@ impl Dictation {
             )
         })?;
         let folder = folder.canonicalize()?;
-        let tokens = std::fs::read_to_string(folder.join(TOKENS))?;
-        let words = words::favoured(&tokens, &self.repo_names()?);
-        let mut text = Vec::new();
-        for sounds in &heard.sounds {
-            text.extend(self.write_down(&folder, &words, sounds).await?);
-        }
+        let mut text =
+            match live::finish(&mut turn, &folder, &heard.sounds, self.waits().process).await {
+                Some(text) => text,
+                None => {
+                    let tokens = std::fs::read_to_string(folder.join(TOKENS))?;
+                    let words = words::favoured(&tokens, &self.repo_names()?);
+                    let mut text = Vec::new();
+                    for sounds in &heard.sounds {
+                        text.extend(self.write_down(&folder, &words, sounds).await?);
+                    }
+                    text
+                }
+            };
         tracing::info!(
             seconds = heard.seconds,
             took_ms = asked.elapsed().as_millis() as u64,
@@ -536,7 +558,7 @@ impl Dictation {
         let given = given.map(|bytes| unnamed(&home, bytes));
         let given = given.collect::<std::io::Result<Vec<File>>>();
         let given = given.context("keeping what you said for the time it is written down")?;
-        let mut command = program(folder, &given);
+        let mut command = program(folder, &given, None);
         let child = spawn_when_free(|| command.spawn()).await.map_err(|error| {
             tracing::warn!(%error, "could not start what writes dictations down");
             failed("the program that does it does not start. Remove dictation in Settings, then download it again.")
@@ -670,13 +692,13 @@ fn unnamed(folder: &Path, bytes: &[u8]) -> std::io::Result<File> {
 /// The command that writes down `given`, the favoured words then the sounds, with the least this
 /// system lets it have: no environment, nothing the daemon has open but those files, and on macOS
 /// what `CONFINED` allows. `folder` has no link in its path, which the confinement would not follow.
-fn program(folder: &Path, given: &[File]) -> Command {
+fn program(folder: &Path, given: &[File], helper: Option<(&Path, &Path)>) -> Command {
     let option = |name: &str, value: &dyn AsRef<OsStr>| {
         let mut option = OsString::from(name);
         option.push(value);
         option
     };
-    let program = folder.join(PROGRAM);
+    let program = helper.map_or_else(|| folder.join(PROGRAM), |(path, _)| path.to_owned());
     let mut command = if cfg!(target_os = "macos") {
         let mut command = Command::new("/usr/bin/sandbox-exec");
         command
@@ -684,6 +706,16 @@ fn program(folder: &Path, given: &[File]) -> Command {
             .arg(option("PROGRAM=", &program))
             .arg("-D")
             .arg(option("FOLDER=", &folder))
+            .arg("-D")
+            .arg(option(
+                "API=",
+                &helper.map_or_else(|| folder.join(LIBRARY), |(_, dir)| dir.join(live::API)),
+            ))
+            .arg("-D")
+            .arg(option(
+                "RUNTIME=",
+                &helper.map_or_else(|| folder.join(LIBRARY), |(_, dir)| dir.join(live::RUNTIME)),
+            ))
             .args(["-p", CONFINED])
             .arg(&program);
         command
@@ -696,28 +728,39 @@ fn program(folder: &Path, given: &[File]) -> Command {
         Some((file, _)) => option("--provider=cpu:", &folder.join(file)),
         None => "--provider=cpu".into(),
     };
+    if let Some((_, dir)) = helper {
+        command
+            .arg(dir.join(live::API))
+            .args([ENCODER, DECODER, JOINER, TOKENS].map(|file| folder.join(file)))
+            .arg(library.to_string_lossy().trim_start_matches("--provider="))
+            .arg(threads().to_string())
+            .arg(given.next().expect("words"))
+            .stdin(Stdio::piped());
+    } else {
+        command
+            .arg("--model-type=nemo_transducer")
+            .arg(option("--encoder=", &folder.join(ENCODER)))
+            .arg(option("--decoder=", &folder.join(DECODER)))
+            .arg(option("--joiner=", &folder.join(JOINER)))
+            .arg(option("--tokens=", &folder.join(TOKENS)))
+            .arg(library)
+            .arg(format!("--num-threads={}", threads()))
+            // The plain search loses whole sentences.
+            .arg("--decoding-method=modified_beam_search")
+            .arg("--max-active-paths=4")
+            .arg("--length-reward=0.5")
+            // From 3, it writes the favoured words in silences.
+            .arg("--hotwords-score=2")
+            .arg(option(
+                "--hotwords-file=",
+                &given.next().expect("the favoured words"),
+            ))
+            .args(given)
+            .stdin(Stdio::null());
+    }
     command
-        .arg("--model-type=nemo_transducer")
-        .arg(option("--encoder=", &folder.join(ENCODER)))
-        .arg(option("--decoder=", &folder.join(DECODER)))
-        .arg(option("--joiner=", &folder.join(JOINER)))
-        .arg(option("--tokens=", &folder.join(TOKENS)))
-        .arg(library)
-        .arg(format!("--num-threads={}", threads()))
-        // The plain search loses whole sentences.
-        .arg("--decoding-method=modified_beam_search")
-        .arg("--max-active-paths=4")
-        .arg("--length-reward=0.5")
-        // From 3, it writes the favoured words in silences.
-        .arg("--hotwords-score=2")
-        .arg(option(
-            "--hotwords-file=",
-            &given.next().expect("the favoured words"),
-        ))
-        .args(given)
         .current_dir("/")
         .env_clear()
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)

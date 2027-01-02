@@ -128,6 +128,8 @@ export const SHORTCUTS: Record<Id, Shortcut> = {
   "chat.top": { label: "The chat's first message", where: "A chat", mac: ["⌘↑"] },
   "chat.bottom": { label: "The chat's latest message", where: "A chat", mac: ["⌘↓"] },
   "composer.queue": { label: "Queue the message for after the agent's turn", where: "The composer", mac: ["⌘↵"], fixed: true },
+  // The Files editor has its own ⌘D, which selects the next occurrence.
+  "dictation.toggle": { label: "Dictate: press again once done, or hold while you speak", where: "A message", mac: ["⌘D"], terminal: "shell" },
   "model.pick": { label: "Pick a favorite model", where: "The composer", mac: digits("⌃⌘"), fixed: true, range: "⌃⌘1–9" },
   "model.effort": { label: "Next effort level", where: "The composer", mac: ["⇧⌘/"] },
   "model.fast": { label: "Fast mode on or off", where: "The composer", mac: ["⇧⌘E"] },
@@ -282,6 +284,18 @@ export function pressed(event: Press & Pick<Event, "target">, id: Id, mac = isMa
   });
 }
 
+/** What the other keys' events say of each modifier while it is held. */
+const HELD_AS: Record<string, "metaKey" | "ctrlKey" | "altKey" | "shiftKey"> = { Meta: "metaKey", Control: "ctrlKey", Alt: "altKey", Shift: "shiftKey" };
+
+/**
+ * Whether the key let go is one of those `down` pressed. macOS says nothing of a letter let go while
+ * ⌘ is held: ⌘ tells of both. By its name: on Linux, a modifier let go is told as if still held.
+ */
+export function letsGo(up: Press, down: Press): boolean {
+  const modifier = HELD_AS[up.key];
+  return up.code === down.code || (!!modifier && down[modifier]);
+}
+
 /** Whether a key pressed in the terminal is the app's, not the shell's: a shortcut the app takes from
  * it (switching tabs or views, a new terminal), or one the user gave keys to. */
 export function forApp(event: Press & Pick<Event, "target">, mac = isMac, overrides = active): boolean {
@@ -298,7 +312,7 @@ export function forApp(event: Press & Pick<Event, "target">, mac = isMac, overri
 export const RESERVED: Record<string, string> = {
   "⌘A": "Select All",
   "⌘C": "Copy, and the terminal's interrupt outside macOS",
-  "⌘D": "the terminal's end of input outside macOS",
+  "⌘D": "Dictate, and the terminal's end of input outside macOS",
   "⌘H": "macOS's Hide",
   "⌘M": "macOS's Minimize",
   "⌘Q": "Quit",
@@ -311,6 +325,10 @@ export const RESERVED: Record<string, string> = {
   "⌃Z": "the terminal's suspend on macOS",
   "⌃⌘F": "macOS's Full Screen",
 };
+
+/** The reserved keys, as this platform names them, that no shortcut has there: on macOS ⌘D is Dictate's alone. */
+export const reservedHere = (mac = isMac): string[] =>
+  Object.keys(RESERVED).filter((keys) => (mac ? keys !== "⌘D" : !keys.startsWith("⌃"))).map((keys) => kbd(keys, mac));
 
 /** What reserved `keys` are (as written, whatever the platform), or null. */
 export function reservedAs(keys: string): string | null {
@@ -339,11 +357,12 @@ export type Recorded = {
 };
 
 /**
- * What a key press records: the binding, or why there is none (a key without ⌘ or ⌃, or outside
- * macOS without Ctrl or Alt; AltGr, which types characters and never makes a shortcut; a key outside
- * ASCII; a reserved key). While only modifiers are held, `typed` alone says which.
+ * What a key press records for `id`: the binding, or why there is none (a key without ⌘ or ⌃, or
+ * outside macOS without Ctrl or Alt; AltGr, which types characters and never makes a shortcut; a key
+ * outside ASCII; a reserved key, but its own by default). While only modifiers are held, `typed`
+ * alone says which.
  */
-export function recordBinding(event: Press, mac = isMac): Recorded {
+export function recordBinding(event: Press, mac = isMac, id?: Id): Recorded {
   if (MODIFIER_KEYS.includes(event.key)) return { typed: typedLabel(event, null, mac) };
   const cmd = mac ? event.metaKey : event.ctrlKey;
   const ctrl = mac ? event.ctrlKey : event.ctrlKey && event.altKey;
@@ -369,7 +388,7 @@ export function recordBinding(event: Press, mac = isMac): Recorded {
   if (!(cmd || ctrl || (alt && !mac))) return { typed, refused: mac ? "A shortcut needs ⌘ or ⌃" : "A shortcut needs Ctrl or Alt" };
   if (!key) return { typed, refused: `${event.key} is not a key a shortcut takes: use a letter, a digit, an ASCII sign or a named key` };
   const keys = `${ctrl ? "⌃" : ""}${alt ? "⌥" : ""}${event.shiftKey ? "⇧" : ""}${cmd ? "⌘" : ""}${key}`;
-  const reserved = reservedAs(keys);
+  const reserved = id && keysOf(id, mac, {}).includes(keys) ? null : reservedAs(keys);
   if (reserved) return { typed, refused: `${kbd(keys, mac)} stays ${reserved}: press other keys` };
   return { typed, keys };
 }

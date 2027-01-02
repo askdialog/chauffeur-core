@@ -40,6 +40,7 @@ const MODEL: [&str; 4] = [
     "tokens.txt",
 ];
 const WAITS: Waits = Waits {
+    idle: Duration::from_secs(10),
     stalled: Duration::from_secs(20),
     back: Duration::from_millis(100),
     process: Duration::from_secs(20),
@@ -1010,4 +1011,167 @@ async fn a_dictation_stops_with_whoever_asked_for_it_and_with_the_daemon() {
     f.runs(true).await;
     f.daemon.shutdown.cancel();
     f.runs(false).await;
+}
+
+impl Fixture {
+    fn bundle(&self) {
+        let dir = self.folder().join(NAME);
+        std::fs::copy(
+            dir.join("bin/sherpa-onnx-offline"),
+            dir.join("chauffeur-dictation"),
+        )
+        .unwrap();
+        let suffix = std::env::consts::DLL_SUFFIX;
+        for lib in ["libsherpa-onnx-c-api", "libonnxruntime"] {
+            std::fs::write(dir.join(format!("{lib}{suffix}")), []).unwrap();
+        }
+        self.daemon.dictation.use_helper_dir(dir);
+    }
+    async fn preview(&self, x: &[i16]) -> Value {
+        self.answer("dictation.preview", json!({"audio":base64(x)}))
+            .await
+            .unwrap()
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn preview_through_a_symlink_uses_the_real_bundle_paths() {
+    let f = fixture();
+    f.ready().await;
+    f.bundle();
+    let link = f.root.join("linked-app");
+    std::os::unix::fs::symlink(f.folder().join(NAME), &link).unwrap();
+    f.daemon.dictation.use_helper_dir(link);
+    assert_eq!(f.preview(&[]).await, json!({"settled":null,"text":""}));
+}
+
+#[tokio::test]
+async fn done_uses_the_same_process_then_releases_it() {
+    let f = fixture();
+    f.ready().await;
+    f.bundle();
+    assert_eq!(f.preview(&[]).await, json!({"settled":null,"text":""}));
+    f.runs(true).await;
+    let sound = voice(3);
+    let result = f.preview(&sound).await;
+    assert!(result["text"].as_str().unwrap().starts_with("la CI "));
+    assert!(result["settled"].is_null());
+    assert_eq!(result["text"], f.transcribe(&sound).await.unwrap());
+    f.runs(false).await;
+    assert_eq!(f.transcribe(&sound).await.unwrap(), "48000");
+}
+
+#[tokio::test]
+async fn a_broken_preview_cannot_lose_the_final_dictation() {
+    let f = fixture();
+    f.ready().await;
+    f.daemon.dictation.use_helper_dir(f.root.clone());
+    assert!(matches!(
+        f.answer("dictation.preview", json!({"audio":""})).await,
+        Err(Error::NotFound(_))
+    ));
+    f.bundle();
+    f.preview(&[]).await;
+    f.program_does("bad", "");
+    assert_eq!(f.transcribe(&voice(3)).await.unwrap(), "48000");
+    f.runs(false).await;
+}
+
+#[tokio::test]
+async fn a_pause_settles_a_prefix_and_a_full_window_has_two_independent_texts() {
+    let f = fixture();
+    f.ready().await;
+    f.bundle();
+    let mut x = voice(3);
+    x.extend(vec![0; RATE]);
+    let reply = f.preview(&x).await;
+    assert_eq!(reply["text"], "");
+    let n = reply["settled"]["samples"].as_u64().unwrap();
+    assert!((48000..=54000).contains(&n));
+    assert!(
+        reply["settled"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("la CI ")
+    );
+    let reply = f.preview(&voice(20)).await;
+    for text in [&reply["text"], &reply["settled"]["text"]] {
+        assert!(text.as_str().unwrap().starts_with("la CI "));
+    }
+    assert!(reply["settled"]["samples"].as_u64().unwrap() >= 10 * RATE as u64);
+    f.call("dictation.remove").await;
+    f.runs(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prepared_model_leaves_when_the_app_disconnects() {
+    let f = fixture();
+    f.ready().await;
+    f.bundle();
+    f.serve().await;
+    let mut app = f.app().await;
+    let message =
+        json!({"jsonrpc":"2.0","id":1,"method":"dictation.preview","params":{"audio":""}});
+    app.send(tungstenite::Message::text(message.to_string()))
+        .await
+        .unwrap();
+    assert_eq!(heard(&mut app).await["result"]["text"], "");
+    f.runs(true).await;
+    drop(app);
+    tokio::time::timeout(Duration::from_secs(3), f.runs(false))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn only_the_last_waiting_preview_survives() {
+    let f = fixture();
+    f.ready().await;
+    f.bundle();
+    let call = || f.answer("dictation.preview", json!({"audio":""}));
+    // The first request holds the turn while its blocking work is being done.
+    let (first, middle, last) = tokio::join!(biased;call(),call(),call());
+    assert!(first.is_ok() && last.is_ok());
+    assert!(matches!(middle, Err(Error::Unavailable(_))));
+}
+
+#[tokio::test]
+async fn an_idle_preview_leaves_and_a_new_one_can_start() {
+    let f = fixture();
+    let idle = Duration::from_millis(800);
+    f.daemon.dictation.assume_waits(Waits { idle, ..WAITS });
+    f.ready().await;
+    f.bundle();
+    f.preview(&[]).await;
+    f.runs(true).await;
+    tokio::time::sleep(idle / 4).await;
+    assert!(!f.running().is_empty());
+    tokio::time::timeout(Duration::from_secs(3), f.runs(false))
+        .await
+        .unwrap();
+    f.preview(&[]).await;
+    f.runs(true).await;
+}
+
+#[tokio::test]
+async fn previews_accept_thirty_seconds_and_reject_invalid_samples() {
+    let f = fixture();
+    f.ready().await;
+    f.bundle();
+    let silence = vec![0; 30 * RATE];
+    let reply = f.preview(&silence).await;
+    assert_eq!(reply["settled"]["samples"], 30 * RATE - 4800);
+    assert_eq!(reply["settled"]["text"], "");
+    assert_eq!(reply["text"], "");
+    for audio in [
+        base64(&vec![0; 30 * RATE + 1]),
+        "AQ==".to_string(),
+        "!".to_string(),
+    ] {
+        assert!(matches!(
+            f.answer("dictation.preview", json!({"audio":audio})).await,
+            Err(Error::BadRequest(_))
+        ));
+    }
 }

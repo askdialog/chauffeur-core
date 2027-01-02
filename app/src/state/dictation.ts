@@ -1,15 +1,18 @@
 // Dictation (docs/adr/dictation-where-one-writes.md): what the daemon says of the model that writes on
 // this computer, for the microphones, the first launch and the settings, and what is being said. One
-// microphone hears at a time, for one message field and while it shows that it does; the field gets the
-// words once the daemon wrote them down: where its caret was, never sent.
+// microphone hears at a time, for one message field and while it shows that it does. What is understood
+// so far shows meanwhile; the field gets the words once the daemon wrote them down: where its caret was,
+// never sent.
 
 import type { DictationStatus } from "@chauffeur/protocol";
 import { useEffect } from "react";
 import { create } from "zustand";
 import type { Place } from "@/lib/caret";
 import type { Notice } from "@/lib/dictation";
-import { cancelRecording, type Ending, type Heard, startRecording, stopRecording } from "@/lib/native";
+import { livePreview } from "@/lib/livePreview";
+import { cancelRecording, type Ending, readRecording, startRecording, stopRecording } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
+import { letsGo, pressed } from "@/lib/shortcuts";
 import { withinReach } from "@/lib/withinReach";
 import { client, toast, useApp } from "./app";
 
@@ -31,12 +34,14 @@ export type Recording = {
   since: number | null;
   /** How loud it was lately, the latest last. */
   levels: number[];
+  /** What is understood so far of what is said. */
+  soFar: string;
 };
 
 /** What is to be told of what was said, and how to have it written again when it was not. */
 export type Told = { notice: Notice; again?: () => void };
 /** What became of what was said: the daemon is writing it down, for this press and no later one, or why it is not. */
-type Said = ({ writing: number } | Told) & { place: Place };
+type Said = ({ writing: number } | Told) & { place: Place; soFar: string };
 
 type Dictation = {
   /** Null until the daemon said. */
@@ -55,8 +60,8 @@ type Dictation = {
 const DECLINED_KEY = "chauffeur.dictationDeclined";
 /** How many levels are kept to draw: about a second. */
 const LEVELS = 14;
-/** A recording shorter than this holds no word: it was the second press of a double click. */
-const SHORTEST_MS = 500;
+/** Sooner than this, a second press is a double click's, and does not end what the first one opened. */
+const DOUBLE_CLICK_MS = 500;
 /** How often a microphone that hears is checked to be seen. */
 const LOOK_MS = 100;
 
@@ -154,6 +159,9 @@ export const useTold = (field: string): Told | null => useDictation((s) => { con
 /** Whether words are on their way to this field: what is written there waits for them before it is sent. */
 export const useDictating = (field: string): boolean => useDictation((s) => s.recording?.field.id === field || isWriting(s.said[field]));
 
+/** What is understood so far of what is said in this field, and of what was until it is written. */
+export const useSoFar = (field: string): string => useDictation((s) => (s.recording?.field.id === field ? s.recording : s.said[field])?.soFar ?? "");
+
 function tell(field: string, what: Said | null) {
   const { [field]: _, ...others } = get().said;
   set({ said: what ? { ...others, [field]: what } : others });
@@ -165,8 +173,8 @@ export function forget(field: string): void {
   tell(field, null);
 }
 
-/** Whether it heard for long enough to hold a word. */
-const spoken = ({ since }: Recording) => since !== null && Date.now() - since >= SHORTEST_MS;
+/** Whether it heard for longer than a double click takes. A word may be shorter. */
+const lasted = ({ since }: Recording) => since !== null && Date.now() - since >= DOUBLE_CLICK_MS;
 
 /** The microphone of `field` was pressed. One that hears for another field is done: its words go there. */
 export async function dictate(field: Field): Promise<void> {
@@ -176,23 +184,34 @@ export async function dictate(field: Field): Promise<void> {
   const mine = () => { const { recording } = get(); return recording?.press === press ? recording : null; };
   forget(field.id);
   field.focus();
-  set({ recording: { field, place: field.place(), press, since: null, levels: Array<number>(LEVELS).fill(0) } });
+  set({ recording: { field, place: field.place(), press, since: null, levels: Array<number>(LEVELS).fill(0), soFar: "" } });
   keepInSight(mine);
+  const preview = livePreview({
+    read: readRecording,
+    ask: (params) => client.call("dictation.preview", params),
+    show: (soFar) => {
+      const recording = mine();
+      if (!recording) return;
+      recording.place.show?.(soFar);
+      set({ recording: { ...recording, soFar } });
+    },
+  });
   await closed;
   if (!mine()) return;
-  const refusal = await startRecording((heard) => { const recording = mine(); if (recording) follow(recording, heard); });
+  const refusal = await startRecording((heard) => {
+    const recording = mine();
+    if (!recording) return;
+    if ("over" in heard) return void writeDown(recording, heard.over);
+    set({ recording: { ...recording, levels: [...recording.levels.slice(1), heard.level] } });
+    if (recording.since !== null) preview(recording.since);
+  });
   const recording = mine();
   if (!recording) return;
   if (!refusal) return set({ recording: { ...recording, since: Date.now() } });
   const { place } = recording;
   place.drop();
   set({ recording: null });
-  if (refusal.why !== "given_up") tell(field.id, { notice: refusal, place });
-}
-
-function follow(recording: Recording, heard: Heard) {
-  if ("over" in heard) void writeDown(recording, heard.over);
-  else set({ recording: { ...recording, levels: [...recording.levels.slice(1), heard.level] } });
+  if (refusal.why !== "given_up") tell(field.id, { notice: refusal, place, soFar: "" });
 }
 
 /**
@@ -220,10 +239,10 @@ function keepInSight(mine: () => Recording | null) {
   });
 }
 
-/** The microphone closes without the user: what they said so far is written in its message. */
+/** The microphone closes without Done: what was said so far is written in its message, however short. */
 function putAway(recording: Recording, ending?: Ending) {
-  if (spoken(recording)) void writeDown(recording, ending);
-  else close(recording);
+  if (recording.since === null) close(recording);
+  else void writeDown(recording, ending);
 }
 
 /** The microphone closes, and what it heard is forgotten. */
@@ -236,7 +255,7 @@ function close({ place }: Recording) {
 /** The user is done speaking in this field: the microphone closes, and the words come where the caret is. */
 export function finishDictating(field: string): void {
   const { recording } = get();
-  if (recording?.field.id !== field || !spoken(recording)) return;
+  if (recording?.field.id !== field || !lasted(recording)) return;
   void writeDown(recording);
   recording.field.focus();
 }
@@ -256,21 +275,27 @@ export function leaveField(field: string): void {
   if (said[field]?.place.keeps === false) forget(field);
 }
 
-async function writeDown({ field, place }: Recording, ending?: Ending): Promise<void> {
+async function writeDown(recording: Recording, ending?: Ending): Promise<void> {
+  const { field, place, soFar } = recording;
+  const short = !lasted(recording);
   place.hold();
   const sound = stopRecording();
   closes(sound);
   set({ recording: null });
-  await transcribe(field.id, sound, place, ending);
+  await transcribe(field.id, sound, place, { soFar, short, ending });
 }
 
-/** The sound is kept until its words are written: said again, they would not be the same. */
-async function transcribe(field: string, sound: Promise<string>, place: Place, ending?: Ending): Promise<void> {
+/**
+ * The sound is kept until its words are written: said again, they would not be the same. Until then, what
+ * was understood of them stays in sight. That a `short` one holds none is no news to the user.
+ */
+async function transcribe(field: string, sound: Promise<string>, place: Place, heard: { soFar: string; short: boolean; ending?: Ending }): Promise<void> {
+  const { soFar, short, ending } = heard;
   const writing = ++presses;
-  tell(field, { writing, place });
+  tell(field, { writing, place, soFar });
   /** Not once the user gave it up. */
   const wanted = () => { const said = get().said[field]; return isWriting(said) && said.writing === writing; };
-  const say = (told: Told) => { if (wanted()) tell(field, { ...told, place }); };
+  const say = (told: Told) => { if (wanted()) tell(field, { ...told, place, soFar: told.again ? soFar : "" }); };
   let audio: string;
   try {
     audio = await sound;
@@ -282,18 +307,29 @@ async function transcribe(field: string, sound: Promise<string>, place: Place, e
   try {
     words = (await client.call("dictation.transcribe", { audio })).text.trim();
   } catch (error) {
-    say({ notice: { why: "unwritten", detail: errorMessage(error) }, again: () => void transcribe(field, sound, place, ending) });
+    say({ notice: { why: "unwritten", detail: errorMessage(error) }, again: () => void transcribe(field, sound, place, heard) });
     // It may have been removed from another window.
     return void readDictation();
   }
   if (!wanted()) return;
   if (!words) {
     place.drop();
-    return say({ notice: { why: "silence" } });
+    return short ? tell(field, null) : say({ notice: { why: "silence" } });
   }
+  // What showed of them goes as they come, in one go: a plain field lent it the room they take.
+  tell(field, { writing, place, soFar: "" });
   place.write(words);
   if (ending) say({ notice: { why: ending } });
   else tell(field, null);
+}
+
+// --- its keys ---
+
+/** What is around a message, the nearest text to `beside`, and its microphone. */
+function aroundMessage(beside: HTMLElement): HTMLElement | null {
+  let box = beside.parentElement;
+  while (box && !box.querySelector("textarea, [contenteditable=true]")) box = box.parentElement;
+  return box;
 }
 
 /**
@@ -305,14 +341,62 @@ function takesEscape(shown: HTMLElement): boolean {
   if (shown.closest("[inert]") || document.querySelector("[data-drag-cover].cursor-grabbing")) return false;
   const typed = document.activeElement?.closest("input, textarea, [contenteditable=true]");
   if (!typed) return ![...document.querySelectorAll("[role=dialog], [role=menu], [data-popover]")].some((one) => !one.contains(shown) && !one.closest("[inert]"));
-  // The message is the nearest text around its microphone.
-  let box = shown.parentElement;
-  while (box && !box.querySelector("textarea, [contenteditable=true]")) box = box.parentElement;
+  const box = aroundMessage(shown);
   return !!box?.contains(typed) && !box.querySelector("[data-popover]");
 }
 
-// Before the dialog the message is in, which would close, and the agent, which would be interrupted.
+/** Let go sooner, the shortcut was only pressed: the microphone stays open until its next press. */
+const HELD_MS = 500;
+/** The shortcut's keys are down since then, for this press of the microphone and no other. */
+let held: { keys: KeyboardEvent; since: number; press: number } | null = null;
+/** The shortcut's own key, when it is the last one pressed. */
+let lastKey: string | null = null;
+
+/**
+ * The microphone the shortcut presses: of the message the keyboard is in, else of the one in sight. None
+ * behind a dialog. Where words are being written, it has nothing to press, and no other is pressed for it.
+ */
+function microphone(): HTMLElement | undefined {
+  const inSight = [...document.querySelectorAll<HTMLElement>("[data-dictate], [data-dictating]")].filter(withinReach);
+  return inSight.find((one) => aroundMessage(one)?.contains(document.activeElement)) ?? inSight[0];
+}
+
+/** The shortcut is pressed: as the microphone is, or as Done while it hears. */
+function shortcut(event: KeyboardEvent) {
+  if (event.repeat) {
+    // Each repeat would ring on macOS, and be typed once ⌘ is let go a moment before it.
+    if (event.code === lastKey) event.preventDefault();
+    return;
+  }
+  lastKey = !event.defaultPrevented && pressed(event, "dictation.toggle") ? event.code : null;
+  if (lastKey === null) return;
+  const { recording } = get();
+  if (recording) finishDictating(recording.field.id);
+  else {
+    const pressable = microphone();
+    if (!pressable) return;
+    pressable.click();
+  }
+  event.preventDefault();
+  const current = get().recording;
+  held = current && { keys: event, since: Date.now(), press: current.press };
+}
+
+/** The shortcut is let go: who held it is done. So are they once another window has the keyboard, where nobody would see it let go. */
+function letGo(unseen: boolean) {
+  const { recording } = get();
+  const last = held;
+  held = null;
+  if (!last || recording?.press !== last.press) return;
+  if (unseen || Date.now() - last.since >= HELD_MS) putAway(recording);
+}
+
 if (typeof window !== "undefined") {
+  // After the editors, which may have a use for the same keys.
+  window.addEventListener("keydown", shortcut);
+  window.addEventListener("keyup", (event) => { if (held && letsGo(event, held.keys)) letGo(false); }, true);
+  window.addEventListener("blur", () => letGo(true));
+  // Before the dialog the message is in, which would close, and the agent, which would be interrupted.
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.isComposing) return;
     const shown = [...document.querySelectorAll<HTMLElement>("[data-dictating]")].find(takesEscape);

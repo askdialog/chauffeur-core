@@ -3,9 +3,9 @@
 
 import type { ShortcutId } from "@chauffeur/protocol";
 import { useEffect, useState } from "react";
-import { isMac, kbd } from "@/lib/keys";
+import { isMac } from "@/lib/keys";
 import { setMenuKeys } from "@/lib/native";
-import { conflictsOf, keysOf, labelOf, rebind, recordBinding, RESERVED, SHORTCUT_IDS, SHORTCUTS } from "@/lib/shortcuts";
+import { conflictsOf, keysOf, labelOf, rebind, recordBinding, reservedHere, SHORTCUT_IDS, SHORTCUTS } from "@/lib/shortcuts";
 import { useApp } from "@/state/app";
 import { Button, cx } from "../ui";
 import { useSettings } from "./Row";
@@ -44,7 +44,7 @@ export function ShortcutsPanel() {
         });
         return;
       }
-      const { typed, keys, refused } = recordBinding(event);
+      const { typed, keys, refused } = recordBinding(event, isMac, recordingId);
       if (!keys) return setRecording({ id: recordingId, typed, refused });
       cancel();
       void update(({ keyboard }) => ({ keyboard: { bindings: rebind(keyboard.bindings, recordingId, keys) } }));
@@ -71,15 +71,11 @@ export function ShortcutsPanel() {
     };
   }, [recordingId, bindings, update]);
   const changed = Object.keys(bindings).length > 0 || binding_errors.length > 0;
-  const reserved = Object.keys(RESERVED)
-    .filter((keys) => isMac || !keys.startsWith("⌃"))
-    .map((keys) => kbd(keys))
-    .join(", ");
   return (
     <div className="space-y-3">
       <div className="flex items-start justify-between gap-3">
         <p className="text-[12px] leading-relaxed text-muted">
-          Click a shortcut&apos;s keys, then press the new ones: Esc cancels, ⌫ goes back to the first ones. {reserved} stay the system&apos;s and the terminal&apos;s.
+          Click a shortcut&apos;s keys, then press the new ones: Esc cancels, ⌫ goes back to the first ones. {reservedHere().join(", ")} stay the system&apos;s and the terminal&apos;s.
           {!isMac &&
             " In the terminal, the default Ctrl keys stay the shell's (Ctrl+T, Ctrl+W…), except those that switch tabs or views and open or close terminals; keys you set are the app's there too."}
         </p>

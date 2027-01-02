@@ -30,6 +30,8 @@ docker run --rm --platform linux/amd64 -e "VERSION=$version" \
         fail "$tool needs a library the package does not depend on."
       fi
     done
+    [ -f "$lib/libonnxruntime.so" ] || fail "Missing ONNX Runtime."
+    "$lib/chauffeur-dictation" "$lib/libsherpa-onnx-c-api.so"
     [ -f "$lib/chauffeur-web/index.html" ] || fail "The web app (chauffeur-web) is missing from the package."
     [ -f /usr/share/applications/chauffeur-app.desktop ] || fail "The package has no app launcher entry."
     echo "== the chauffeur command is this version"

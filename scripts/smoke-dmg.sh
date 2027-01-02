@@ -54,6 +54,13 @@ for tool in chauffeur chauffeurd chauffeur-sidecar chauffeur-mobile-host chauffe
   [ -x "$bin/$tool" ] || fail "$tool is missing from the app, or not executable."
 done
 
+if [[ $(uname -m) == arm64 ]]; then
+  for file in chauffeur-dictation libonnxruntime.dylib libsherpa-onnx-c-api.dylib; do
+    codesign --verify --strict "$bin/$file"
+  done
+  "$bin/chauffeur-dictation" "$bin/libsherpa-onnx-c-api.dylib"
+fi
+
 echo "== the CLI is this version"
 "$bin/chauffeur" --version | grep -q "$version" || fail "chauffeur --version does not say $version."
 

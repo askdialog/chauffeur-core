@@ -203,6 +203,22 @@ impl Recorder {
         Some(Heard::Over(ending))
     }
 
+    /// What was said from a point on, for the model and counted in its samples. The microphone goes on.
+    fn since(&self, from: u32) -> Result<Vec<u8>, String> {
+        let (samples, rate) = {
+            let current = self.0.lock().unwrap();
+            let recording = current
+                .recording
+                .as_ref()
+                .ok_or("nothing is being recorded")?;
+            let sound = recording.sound.lock().unwrap();
+            let first = sound::heard_at(from, sound.rate).min(sound.samples.len());
+            // Copied, and no more than that: the microphone waits meanwhile, and would lose what it hears.
+            (sound.samples[first..].to_vec(), sound.rate)
+        };
+        Ok(sound::for_the_model(&samples, rate))
+    }
+
     /// The microphone closes, and what was said is given, for the model.
     fn stop(&self) -> Result<Vec<u8>, String> {
         let recording = self.0.lock().unwrap().recording.take();
@@ -252,13 +268,27 @@ pub async fn start_recording(window: WebviewWindow, heard: Channel<Heard>) -> Re
     Ok(())
 }
 
+/// Gives what was said from a point on, as `dictation.preview` takes it, and goes on recording.
+#[tauri::command]
+pub async fn read_recording(window: WebviewWindow, from: u32) -> Result<String, String> {
+    sound_of(&window, move |recorder| recorder.since(from)).await
+}
+
 /// Closes the microphone and gives what it heard, as `dictation.transcribe` takes it.
 #[tauri::command]
 pub async fn stop_recording(window: WebviewWindow) -> Result<String, String> {
-    from_main(&window)?;
+    sound_of(&window, Recorder::stop).await
+}
+
+/// A sound as the daemon takes it. Off the async threads, which minutes of it would hold.
+async fn sound_of(
+    window: &WebviewWindow,
+    take: impl FnOnce(&Recorder) -> Result<Vec<u8>, String> + Send + 'static,
+) -> Result<String, String> {
+    from_main(window)?;
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let sound = app.state::<Recorder>().stop()?;
+        let sound = take(&app.state::<Recorder>())?;
         Ok(base64::engine::general_purpose::STANDARD.encode(sound))
     })
     .await
@@ -545,6 +575,31 @@ mod tests {
         assert!(microphone.closed());
         assert_eq!(recorder.beat(press, Instant::now(), Some(true)), None);
         assert!(recorder.stop().is_err());
+    }
+
+    #[test]
+    fn what_was_said_since_a_point_is_given_while_the_microphone_goes_on() {
+        let (recorder, press, microphone) = recording();
+        assert_eq!(recorder.since(0), Ok(vec![]));
+        microphone.hears(&[0.0, 1.0, -1.0]);
+        assert_eq!(recorder.since(0), Ok(vec![0, 0, 0xff, 0x7f, 0x01, 0x80]));
+        assert_eq!(recorder.since(2), Ok(vec![0x01, 0x80]));
+        assert_eq!(recorder.since(9), Ok(vec![]));
+        // It still hears, and what was said is given whole in the end.
+        microphone.hears(&[1.0]);
+        let level = recorder.beat(press, Instant::now(), Some(true));
+        assert!(matches!(level, Some(Heard::Level(_))));
+        assert_eq!(recorder.since(3), Ok(vec![0xff, 0x7f]));
+        assert_eq!(recorder.stop().map(|sound| sound.len()), Ok(8));
+        assert!(recorder.since(0).is_err());
+    }
+
+    #[test]
+    fn a_point_is_counted_as_the_model_does_whatever_the_microphone() {
+        let (recorder, _, microphone) = recording();
+        *microphone.sound.lock().unwrap() = Sound::at(48_000);
+        microphone.hears(&[0.5; 48]);
+        assert_eq!(recorder.since(10).map(|sound| sound.len()), Ok(6 * 2));
     }
 
     #[test]

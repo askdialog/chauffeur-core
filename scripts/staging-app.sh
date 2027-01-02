@@ -147,7 +147,7 @@ build() {
       bundle: { icon: [`${OUT}/icon.icns`, `${OUT}/icon.png`], macOS: { infoPlist: `${OUT}/Info.plist` } },
     }));'
 
-  cargo build --profile staging -p "$DAEMON_PACKAGE" -p chauffeur-cli
+  cargo build --profile staging -p "$DAEMON_PACKAGE" -p chauffeur-cli -p chauffeur-dictation
   (cd sidecar && bun install --frozen-lockfile && bun run build)
   (cd relay && bun install --frozen-lockfile && bun run build:host)
   (cd packages/remote && bun install --frozen-lockfile)
@@ -157,6 +157,7 @@ build() {
   mkdir -p "$bundle/Contents/Helpers"
   cp target/staging/chauffeur sidecar/dist/chauffeur-sidecar relay/dist/chauffeur-mobile-host "$bundle/Contents/Helpers/"
   cp "target/staging/$DAEMON_BINARY" "$bundle/Contents/Helpers/chauffeurd"
+  scripts/package-dictation.sh "$bundle/Contents/Helpers" staging
   # Ad hoc, the programs before the app whose signature seals them.
   for program in "$bundle/Contents/Helpers"/* "$bundle"; do codesign --force --sign - "$program"; done
   codesign --verify --deep --strict "$bundle"

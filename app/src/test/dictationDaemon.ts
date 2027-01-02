@@ -2,7 +2,7 @@
 // the app is imported): no microphone opens, and what is heard, refused or written is what the test says.
 
 import { spyOn } from "bun:test";
-import type { DictationStatus } from "@chauffeur/protocol";
+import type { DictationPreviewResult, DictationSettled, DictationStatus } from "@chauffeur/protocol";
 import { act } from "react";
 import type { Heard, Refusal } from "@/lib/native";
 
@@ -24,6 +24,16 @@ export async function dictationDaemon(status: DictationStatus, others?: () => Pr
     closing: undefined as Promise<void> | undefined,
     /** What the daemon writes down, an `Error` when it cannot. */
     written: "Fix the login page." as string | Error | Promise<string>,
+    /** What it understands of what is said meanwhile, an `Error` when it cannot tell before the end. */
+    understood: new Error("no preview on this computer") as DictationPreviewResult | Error | Promise<DictationPreviewResult>,
+    /** The sounds it was asked about meanwhile, each named after where it starts; none to get the model ready. */
+    previews: [] as string[],
+    /** One goes on speaking, and this is what is understood of it. */
+    understands: async (text: string, settled: DictationSettled | null = null) => {
+      daemon.understood = { text, settled };
+      speakFor(1000);
+      await daemon.hears({ level: 0.5 });
+    },
     /** What its answer to a download or a removal waits for. */
     answering: undefined as Promise<void> | undefined,
     /** What `stop_recording` gives. */
@@ -33,7 +43,8 @@ export async function dictationDaemon(status: DictationStatus, others?: () => Pr
   };
   const shell = {
     transformCallback: () => 1,
-    invoke: async (command: string, args?: { heard?: { onmessage: (heard: Heard) => void } }) => {
+    invoke: async (command: string, args?: { heard?: { onmessage: (heard: Heard) => void }; from?: number }) => {
+      if (command === "read_recording") return `from ${args!.from}`;
       asked.push(command);
       if (command === "start_recording") {
         hear = args!.heard!.onmessage;
@@ -58,6 +69,12 @@ export async function dictationDaemon(status: DictationStatus, others?: () => Pr
       return daemon.status;
     }
     if (!method.startsWith("dictation.")) return rest ? rest(method as never, params as never) : { commands: [] };
+    if (method === "dictation.preview") {
+      daemon.previews.push(params.audio as string);
+      const understood = await daemon.understood;
+      if (understood instanceof Error) throw understood;
+      return understood;
+    }
     asked.push(params.audio ? `${method} ${params.audio as string}` : method);
     if (method === "dictation.transcribe") {
       const written = await daemon.written;

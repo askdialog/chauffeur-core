@@ -63,6 +63,26 @@ function type(area: HTMLTextAreaElement, at: number, words: string) {
   area.dispatchEvent(new window.Event("input", { bubbles: true }));
 }
 
+domTest("written with the keyboard elsewhere, the words leave the end of the message in sight if it was", file, async () => {
+  /** A message that shows 80 px of its text, this far down it, once its words are there. */
+  const after = (text: string, down: number) => {
+    const area = field(text);
+    const sizes = { scrollHeight: () => (area.value.includes("Fix it.") ? 300 : area.value ? 200 : 80), clientHeight: () => 80 };
+    for (const [name, get] of Object.entries(sizes)) Object.defineProperty(area, name, { get });
+    area.scrollTop = down;
+    const place = placeIn(area);
+    place.hold();
+    place.write("Fix it.");
+    expect(document.activeElement).not.toBe(area);
+    return area.scrollTop;
+  };
+  expect(after("|", 0)).toBeGreaterThanOrEqual(220);
+  expect(after("Hello.|", 120)).toBeGreaterThanOrEqual(220);
+  // One reads higher in it, or they came higher.
+  expect(after("Hello.|", 40)).toBe(40);
+  expect(after("Hello. | Thanks.", 120)).toBe(120);
+});
+
 domTest("written on both sides of the place meanwhile, the words still come there", file, async () => {
   const area = field("AB|CD");
   const place = placeIn(area);
@@ -136,6 +156,22 @@ domTest("a field that does not take typed words gets them all the same, and keep
   area.setSelectionRange(11, 11);
   second.write("the other one");
   expect([area.value, area.selectionStart, area.selectionEnd]).toEqual(["Do the other one now please", 20, 20]);
+});
+
+domTest("written at the end of a full field, the words are in sight; elsewhere it stays where it was", file, async () => {
+  Object.assign(document, { execCommand: () => false });
+  const scrolled = (text: string) => {
+    const area = field(text);
+    Object.defineProperty(area, "scrollHeight", { value: 200 });
+    area.scrollTop = 30;
+    area.focus();
+    const place = placeIn(area);
+    place.hold();
+    place.write("Fix it.");
+    return area.scrollTop;
+  };
+  expect(scrolled("Hello.|")).toBe(200);
+  expect(scrolled("Hello.| Thanks.")).toBe(30);
 });
 
 domTest("a place let go follows nothing more, and one without a field left writes where it is kept", file, async () => {

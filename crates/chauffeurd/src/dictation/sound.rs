@@ -142,6 +142,35 @@ fn powers(sound: &[i16]) -> Vec<f64> {
         .collect()
 }
 
+/// Only commit a prefix whose text we can decode independently. At the window
+/// limit prefer a quiet cut, leaving enough context on either side.
+pub(super) fn preview_cut(sound: &[i16]) -> usize {
+    let voice = voiced(sound);
+    let end = if voice.is_empty() {
+        0
+    } else {
+        (voice.as_ptr() as usize - sound.as_ptr() as usize) / 2 + voice.len()
+    };
+    if sound.len() >= end + AROUND * FRAME && sound.len() >= 2 * AROUND * FRAME {
+        return if end == 0 {
+            sound.len() - AROUND * FRAME
+        } else {
+            end
+        };
+    }
+    if sound.len() < LONGEST {
+        return 0;
+    }
+    let levels = powers(sound);
+    (10 * RATE / FRAME..18 * RATE / FRAME)
+        .min_by(|a, b| {
+            let power = |i: usize| levels[i - 7..=i + 7].iter().sum::<f64>();
+            power(*a).total_cmp(&power(*b))
+        })
+        .expect("a nonempty interval")
+        * FRAME
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

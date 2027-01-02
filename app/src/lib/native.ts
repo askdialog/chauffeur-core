@@ -116,6 +116,12 @@ export async function startRecording(onHeard: (heard: Heard) => void): Promise<R
   }
 }
 
+/** What was said from a point on, counted in samples at 16 kHz, as `dictation.preview` takes it. The microphone goes on. */
+export async function readRecording(from: number): Promise<string> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string>("read_recording", { from });
+}
+
 /** Closes the microphone and gives what it heard, as `dictation.transcribe` takes it. */
 export async function stopRecording(): Promise<string> {
   const { invoke } = await import("@tauri-apps/api/core");

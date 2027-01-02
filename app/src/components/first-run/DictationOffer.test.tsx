@@ -67,19 +67,25 @@ domTest("once ready, what one says takes the place of the example, and not of on
   await dom.until(() => !!byId("dictate"));
   expect(byId("dictation-offer")).toBeNull();
   expect(message().value).toContain("How does web work?");
+  daemon.understood = { settled: null, text: "" };
   const say = async () => {
     await dom.click('[data-testid="dictate"]');
     await dom.until(() => (byId("dictate-done") as HTMLButtonElement | null)?.disabled === false);
     expect(go().disabled).toBe(true);
     speakFor();
+    await daemon.understands("where is");
+    await dom.until(() => byId("dictate-so-far")?.textContent === "where is");
+    const gone = message().classList.contains("text-transparent") && byId("dictate-so-far")!.classList.contains("absolute");
     await dom.click('[data-testid="dictate-done"]');
     await dom.until(() => !!byId("dictate"));
+    return gone;
   };
+  // The example goes as soon as words show, which are in its place, unlike one's own.
   daemon.written = "Where is the cart?";
-  await say();
+  expect(await say()).toBe(true);
   expect(message().value).toBe("Where is the cart?");
   daemon.written = "And the search?";
-  await say();
+  expect(await say()).toBe(false);
   expect(message().value).toBe("Where is the cart? And the search?");
 });
 

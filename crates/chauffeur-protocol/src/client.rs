@@ -428,6 +428,13 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         DictationTranscribe(DictationTranscribeParams) -> DictationTranscribeResult,
+        /// What is being said, for the user to see as they speak: called about once a second with the
+        /// sound since what is settled, and with none to get the model ready. Nothing depends on it:
+        /// `dictation.transcribe` has the whole sound, and the last word.
+        #[serde(rename = "dictation.preview")]
+        #[access(User)]
+        #[relay(Local)]
+        DictationPreview(DictationPreviewParams) -> DictationPreviewResult,
         #[serde(rename = "workspace.get")]
         #[access(Any, phone)]
         #[relay(Local)]
@@ -2393,6 +2400,30 @@ pub struct DictationTranscribeParams {
 #[ts(export)]
 pub struct DictationTranscribeResult {
     /// Empty when nothing was said.
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct DictationPreviewParams {
+    /// As `dictation.transcribe` takes it, 30 seconds at most.
+    pub audio: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct DictationPreviewResult {
+    /// The start of the sound, once nothing said after it can change its text.
+    pub settled: Option<DictationSettled>,
+    /// The text of the rest, whose last words may still change.
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct DictationSettled {
+    /// Of the sound given: the next call leaves them out.
+    pub samples: u32,
     pub text: String,
 }
 
@@ -5327,6 +5358,8 @@ pub enum ShortcutId {
     ModelFast,
     #[serde(rename = "prompts.open")]
     PromptsOpen,
+    #[serde(rename = "dictation.toggle")]
+    DictationToggle,
 }
 
 impl ShortcutId {

@@ -57,7 +57,7 @@ CHAUFFEUR_RELEASE_REPO=${CHAUFFEUR_RELEASE_REPO:-}
 [ -n "$CHAUFFEUR_RELEASE_REPO" ] || echo "note: no CHAUFFEUR_RELEASE_REPO: this build looks for no updates" >&2
 export CHAUFFEUR_SENTRY_DSN CHAUFFEUR_RELEASE_REPO
 
-cargo build --release -p "$DAEMON_PACKAGE" -p chauffeur-cli
+cargo build --release -p "$DAEMON_PACKAGE" -p chauffeur-cli -p chauffeur-dictation
 (cd sidecar && bun install --frozen-lockfile && bun run build)
 (cd relay && bun install --frozen-lockfile && bun run build:host)
 (cd packages/remote && bun install --frozen-lockfile)
@@ -67,6 +67,7 @@ for f in target/release/chauffeur sidecar/dist/chauffeur-sidecar relay/dist/chau
   cp "$f" "$APP/Contents/MacOS/"
 done
 cp "target/release/$DAEMON_BINARY" "$APP/Contents/MacOS/chauffeurd"
+scripts/package-dictation.sh "$APP/Contents/MacOS" release
 scripts/package-core-notices.sh "$APP/Contents/Resources/licenses"
 scripts/sign-macos.sh app "$APP"
 

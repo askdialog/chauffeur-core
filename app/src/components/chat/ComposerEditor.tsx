@@ -85,8 +85,7 @@ export function ComposerEditor({
   const props = useRef({ value, onChange, onKeyDown, onPaste });
   props.current = { value, onChange, onKeyDown, onPaste };
   const options = useRef(new Compartment());
-  /** Where words still to come go: from `hold` on, followed as the text changes. */
-  const places = useRef(new Set<Left & { held: boolean }>());
+  const places = useRef(new Set<Awaited>());
   const deferredKeys = useRef(false);
   const handleKey = (event: KeyboardEvent) => {
     // WebKit may finish composition before its confirming Enter (keyCode 229).
@@ -118,13 +117,18 @@ export function ComposerEditor({
         current.focus();
       },
       place: (keep) => {
-        const place = { text: "", start: 0, end: 0, held: false };
+        const place: Awaited = { text: "", start: 0, end: 0, held: false, soFar: "" };
         places.current.add(place);
         return {
           keeps: true,
+          show: (soFar) => {
+            place.soFar = soFar;
+            if (view.current) followSoFar(view.current);
+          },
           hold: () => {
             if (view.current) leave(view.current.state, place);
             place.held = true;
+            view.current?.dispatch({});
           },
           write: (words) => {
             places.current.delete(place);
@@ -145,7 +149,10 @@ export function ComposerEditor({
               scrollIntoView: true,
             });
           },
-          drop: () => places.current.delete(place),
+          drop: () => {
+            places.current.delete(place);
+            view.current?.dispatch({});
+          },
         };
       },
     }),
@@ -182,8 +189,15 @@ export function ComposerEditor({
               drop: (event) => event.dataTransfer?.types.includes("Files") ?? false,
             }),
           ),
+          // Before what is understood so far is drawn there.
+          ViewPlugin.define(() => ({
+            update: (update) => {
+              if (update.docChanged) for (const place of places.current) if (place.held) follow(update, place);
+            },
+          })),
+          // Before the placeholder, which goes meanwhile.
+          Prec.high(EditorView.decorations.of(({ state }) => heardSoFar(state, places.current))),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) for (const place of places.current) if (place.held) follow(update, place);
             if (editedByUser(update.transactions)) props.current.onChange(update.state.doc.toString());
           }),
         ],
@@ -221,8 +235,59 @@ export function ComposerEditor({
   );
 }
 
+/** Where words still to come go: where the caret is, and once it is `held` right there, followed as the text changes. */
+type Awaited = Left & { held: boolean; /** What is understood of them so far. */ soFar: string };
+
+/** Words still to come, as they are understood so far: seen where they will be written, and no part of the text. */
+class SoFar extends WidgetType {
+  constructor(readonly words: string) {
+    super();
+  }
+  eq(other: SoFar) {
+    return other.words === this.words;
+  }
+  toDOM() {
+    const words = document.createElement("span");
+    words.className = "cm-composer-so-far";
+    // Read once they are written: until then they change every second.
+    words.setAttribute("aria-hidden", "true");
+    words.textContent = this.words;
+    return words;
+  }
+  // A press there puts the caret beside them.
+  ignoreEvent() {
+    return false;
+  }
+}
+
+const replaced = Decoration.mark({ class: "cm-composer-replaced" });
+
+function heardSoFar(state: EditorState, places: Iterable<Awaited>): DecorationSet {
+  const decorations: Range<Decoration>[] = [];
+  for (const { soFar, held, start, end } of places) {
+    if (!soFar) continue;
+    const { from, to } = held ? { from: start, to: end } : state.selection.main;
+    if (from < to) decorations.push(replaced.range(from, to));
+    const widget = new SoFar(spaced(state.sliceDoc(0, to), soFar, state.sliceDoc(to)));
+    // What is typed there goes before them as one speaks, and after them once one is done.
+    decorations.push(Decoration.widget({ widget, side: held ? -1 : 1 }).range(to));
+  }
+  return Decoration.set(decorations, true);
+}
+
+/** What the editor leaves under the caret when it scrolls to it. */
+const UNDER = 5;
+
+/** Draws what is understood so far. Its end stays in sight if it was, as the caret does: one may be reading elsewhere in the message. */
+function followSoFar(view: EditorView) {
+  const below = () => (view.contentDOM.querySelector(".cm-composer-so-far")?.getBoundingClientRect().bottom ?? 0) - view.scrollDOM.getBoundingClientRect().bottom;
+  const followed = below() <= 0;
+  view.dispatch({});
+  if (followed) view.scrollDOM.scrollTop += Math.max(0, below() + UNDER);
+}
+
 /** What `place` is to go by once the editor is gone: its text, and where the words go in it. */
-function leave(state: EditorState, place: Left & { held: boolean }) {
+function leave(state: EditorState, place: Awaited) {
   place.text = state.doc.toString();
   if (!place.held) [place.start, place.end] = [state.selection.main.from, state.selection.main.to];
 }
@@ -344,6 +409,9 @@ const theme = EditorView.theme(
     ".cm-content": { padding: "10px 0 4px", caretColor: "var(--color-fg)" },
     ".cm-line": { padding: "0 12px" },
     ".cm-placeholder": { color: "var(--color-faint)" },
+    ".cm-composer-so-far": { color: "var(--color-muted)", userSelect: "none", WebkitUserSelect: "none" },
+    ".cm-composer-so-far ~ .cm-placeholder": { display: "none" },
+    ".cm-composer-replaced": { opacity: "0.7" },
     // A fenced block's card: its lines side by side, the first and last ones closing it. Lines take
     // no vertical margin (the editor measures their boxes), and the fence lines, folded, give it
     // its top and bottom padding.

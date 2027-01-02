@@ -145,6 +145,8 @@ import type { DesignViewportParams } from "./DesignViewportParams";
 import type { DevServices } from "./DevServices";
 import type { DevServicesDetected } from "./DevServicesDetected";
 import type { DevServicesSaveParams } from "./DevServicesSaveParams";
+import type { DictationPreviewParams } from "./DictationPreviewParams";
+import type { DictationPreviewResult } from "./DictationPreviewResult";
 import type { DictationStatus } from "./DictationStatus";
 import type { DictationTranscribeParams } from "./DictationTranscribeParams";
 import type { DictationTranscribeResult } from "./DictationTranscribeResult";
@@ -483,7 +485,7 @@ import type { WorktreeRemoveParams } from "./WorktreeRemoveParams";
 import type { WorktreeSetupsParams } from "./WorktreeSetupsParams";
 import type { WorktreeSetupsResult } from "./WorktreeSetupsResult";
 
-export const PROTOCOL_VERSION = 37;
+export const PROTOCOL_VERSION = 38;
 export const MIN_PROTOCOL_VERSION = 1;
 export const PEER_PROTOCOL_VERSION = 4;
 /** What the app refuses an agent's questions with when the user writes in the chat instead. */
@@ -576,6 +578,7 @@ export type ClientMethods = {
   "dictation.download": [EmptyParams, DictationStatus];
   "dictation.remove": [EmptyParams, DictationStatus];
   "dictation.transcribe": [DictationTranscribeParams, DictationTranscribeResult];
+  "dictation.preview": [DictationPreviewParams, DictationPreviewResult];
   "workspace.get": [WorkspaceParams, WorkspaceInfo];
   "workspace.add_repo": [AddRepoParams, WorkspaceInfo];
   "workspace.archive": [ArchiveParams, WorkspaceInfo];
@@ -1063,6 +1066,7 @@ export const METHOD_NAMES = [
   "dictation.download",
   "dictation.remove",
   "dictation.transcribe",
+  "dictation.preview",
   "workspace.get",
   "workspace.add_repo",
   "workspace.archive",

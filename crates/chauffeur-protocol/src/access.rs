@@ -411,6 +411,7 @@ mod tests {
             ("dictation.download", json!({})),
             ("dictation.remove", json!({})),
             ("dictation.transcribe", json!({ "audio": "" })),
+            ("dictation.preview", json!({ "audio": "" })),
         ] {
             let call = call(method, params);
             assert!(check(Access::Token, &call).is_ok(), "{method}");
