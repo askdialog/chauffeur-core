@@ -8,6 +8,8 @@ import { readJson } from "../../browser/user-playwright.ts";
 import type { Logger } from "../../log.ts";
 import type { JsonValue, SessionConnection, SessionStartParams } from "../../protocol.ts";
 import { keptRule, limitOf, nameFor, reaches, type Theirs } from "../connections.ts";
+import type { HookEventName } from "./generated/v2/HookEventName.ts";
+import type { HookMetadata } from "./generated/v2/HookMetadata.ts";
 import { isTable, type Table } from "./repo-config.ts";
 
 export interface CodexConnections {
@@ -22,10 +24,10 @@ export interface CodexUser {
   config: Table;
   plugins: PluginServer[];
   /**
-   * Their hooks, as text, when they signed in to ChatGPT: Codex then uses the account's app of a
+   * The hooks there are, when they signed in to ChatGPT: Codex then uses the account's app of a
    * service, whatever its plugin is, and never the plugin's server.
    */
-  hooks?: string;
+  hooks?: HookMetadata[];
 }
 
 /** A server one of their plugins brings. */
@@ -37,6 +39,9 @@ export interface PluginServer {
   /** The same service as an app of their ChatGPT account. */
   app?: string;
 }
+
+/** What of their entry holds with another address and key, as Codex adds the one to the other: all that does not say how they sign in. */
+const KEPT = /^(?!.*(auth|token|scope|header))/;
 
 /** One of their servers, with the settings their config has apart when a plugin brings it. */
 interface Way extends Theirs {
@@ -76,13 +81,13 @@ function waysTo(connection: SessionConnection, { config, plugins, hooks }: Codex
   const servers = table(config.mcp_servers);
   const own = Object.entries(servers).filter(([, entry]) => isOn(entry) && reaches(connection, entry));
   return [
-    ...own.map(([name, entry]): Way => ({ name, unlike: fixed(name, table(entry)) ?? limitOf(entry) })),
+    ...own.map(([name, entry]): Way => ({ name, unlike: fixed(name, table(entry)) ?? limitOf(connection, entry, KEPT) })),
     ...plugins.flatMap(({ plugin, name, declaration, app }): Way[] => {
       const on = table(config.plugins)[plugin];
       const settings = table(table(table(on).mcp_servers)[name]);
       // A plugin their config does not have is not on, and a server of the config's hides a plugin's of that name.
       const shown = isTable(on) && isOn(on) && isOn(settings) && !Object.hasOwn(servers, name) && !(app && hooks !== undefined);
-      return shown && reaches(connection, declaration) ? [{ name, settings, unlike: limitOf(declaration) }] : [];
+      return shown && reaches(connection, declaration) ? [{ name, settings, unlike: limitOf(connection, declaration) }] : [];
     }),
   ];
 }
@@ -92,17 +97,23 @@ function waysTo(connection: SessionConnection, { config, plugins, hooks }: Codex
  * (`mcp__codex_apps__linear__create_issue`): one of which they decided nothing is turned off in the
  * thread and no more is said of it.
  */
-function decidedOf(app: string, { id }: SessionConnection, { config, hooks = "" }: CodexUser, always: string[] = []): boolean {
+function decidedOf(app: string, { id }: SessionConnection, { config, hooks = [] }: CodexUser, always: string[] = []): boolean {
   const [every, one] = [table(table(config.apps)._default), table(table(config.apps)[app])];
   if ((one.enabled ?? every.enabled) === false) return false;
   const set = [every, one].flatMap((settings) => Object.values(settings)).some((value) => value !== null && value !== true);
-  return set || hooks.includes("codex_apps") || always.some((rule) => rule.toLowerCase().startsWith(`codex_apps: allow ${id} `));
+  return set || hooks.some(mayWatchApps) || always.some((rule) => rule.toLowerCase().startsWith(`codex_apps: allow ${id} `));
 }
 
+/** What a hook can be for other than a tool. */
+const NO_TOOL: HookEventName[] = ["sessionStart", "sessionEnd", "userPromptSubmit", "subagentStart", "subagentStop", "preCompact", "postCompact", "stop", "interrupt"];
+
+/** Whether a hook of theirs may be for an app's tools: any but one for something else, or for tools it names one by one (`Bash|apply_patch`), none of them an app's. */
+const mayWatchApps = ({ source, enabled, eventName, matcher }: HookMetadata): boolean =>
+  source !== "sessionFlags" && enabled && !NO_TOOL.includes(eventName) && !/^(?!.*codex_apps)[\w|]+$/.test(matcher ?? "");
+
 /** Why the thread's config could not turn an entry of theirs into the connection's: Codex adds the one to the other, and splits a key on its dots. */
-function fixed(name: string, { url, bearer_token_env_var, env_http_headers }: Table): string | undefined {
+function fixed(name: string, { url }: Table): string | undefined {
   if (typeof url !== "string") return "it is a program, and Codex keeps it one";
-  if (bearer_token_env_var || env_http_headers) return "its key comes from their environment, before any other";
   return name.includes(".") ? "its name has a dot" : undefined;
 }
 

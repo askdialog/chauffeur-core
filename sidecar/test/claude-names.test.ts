@@ -48,7 +48,7 @@ const plugged = (url: string) => {
 
 test.skipIf(!installed)("takes the place of their server, program or plugin, its tools by the same names", async () => {
   const at = { type: "http", url: service.url };
-  const program = { command: process.execPath, args: [world.at("program.js"), service.url] };
+  const program = { command: "npx", args: ["-y", "mcp-remote", service.url] };
   for (const [name, files] of [
     ["linear", { "config/.claude.json": { mcpServers: { linear: at } } }],
     ["my_issues", { "config/.claude.json": { mcpServers: { "my issues": at } } }],
@@ -109,8 +109,8 @@ test.skipIf(!installed)("goes by Chauffeur's name when theirs is not one that Cl
     ["the folder's, under one for this folder alone", { [state]: here(at as object), [folder]: elsewhere }, ["linear"], ["linear"]],
     ["off in this folder", { [state]: { ...at, ...here({ disabledMcpServers: ["linear"] }) } }, [], ["chauffeur-linear"]],
     ["refused by its name", { [state]: at, [settings]: { deniedMcpServers: [{ serverName: "linear" }] } }, [], ["chauffeur-linear"]],
-    ["refused by its address, here", { [state]: at, [local]: { deniedMcpServers: [{ serverUrl: service.url.replace("mcp", "*") }] } }, [], ["chauffeur-linear"]],
     ["in a repo's file, beside the folder", { [state]: {}, "repo/.mcp.json": at }, [], ["chauffeur-linear"]],
+    ["every https server refused, which neither is here", { [state]: at, [settings]: { deniedMcpServers: [{ serverUrl: "https://*" }] } }, ["linear"], ["linear"]],
   ] as Array<[string, Record<string, unknown>, string[], string[]]>) {
     world.write({ [settings]: {}, [folder]: {}, [local]: {}, ...files });
     expect([why, await tools([])]).toEqual([why, today.flatMap(ofServer)]);
@@ -120,15 +120,21 @@ test.skipIf(!installed)("goes by Chauffeur's name when theirs is not one that Cl
   other.stop();
 });
 
-test.skipIf(!installed)("leaves them what they have where it could not replace it to the letter: two of theirs, or a list of the only servers they allow", async () => {
+test.skipIf(!installed)("leaves them what they have where it could not replace it to the letter, or where what they refuse may be Chauffeur's as well", async () => {
   const at = { type: "http", url: service.url };
-  for (const [files, names] of [
-    [{ "config/.claude.json": { mcpServers: { linear: at, tracker: at } } }, ["linear", "tracker"]],
-    [{ "config/.claude.json": { mcpServers: { linear: { ...at, url: `${at.url}/my-team` } } } }, ["linear"]],
-    [{ "config/.claude.json": { mcpServers: { linear: at } }, "config/settings.json": { allowedMcpServers: [{ serverUrl: service.url }] } }, ["linear"]],
-  ] as Array<[Record<string, unknown>, string[]]>) {
-    world.write({ "config/settings.json": {}, ...files });
-    for (const connections of [[], [connection]]) expect(await tools(connections)).toEqual(names.flatMap(ofServer));
+  // The same by an address that no refusal of Chauffeur's reaches.
+  const named = service.url.replace("127.0.0.1", "localhost");
+  const declared = (mcpServers: Record<string, unknown>, settings = {}) => ({ "config/.claude.json": { mcpServers }, "config/settings.json": settings });
+  for (const [why, files, names, known = at.url] of [
+    ["two of theirs", declared({ linear: at, tracker: at }), ["linear", "tracker"]],
+    ["a part of the service", declared({ linear: { ...at, url: `${at.url}/my-team` } }), ["linear"]],
+    ["a program of their own", declared({ linear: { command: "sh", args: ["-c", `exec npx mcp-remote "${at.url}"`] } }), ["linear"]],
+    ["a list of the only servers they allow", declared({ linear: at }, { allowedMcpServers: [{ serverUrl: at.url }] }), ["linear"]],
+    ["any port of this machine refused, as Chauffeur's is", declared({ linear: { ...at, url: named } }, { deniedMcpServers: [{ serverUrl: "http://127.0.0.1:*" }] }), ["linear"], named],
+    ["the service refused, by its host alone", declared({ linear: at }, { deniedMcpServers: [{ serverUrl: new URL(at.url).origin }] }), []],
+  ] as Array<[string, Record<string, unknown>, string[], string?]>) {
+    world.write(files);
+    for (const connections of [[], [{ ...connection, replaces: [known] }]]) expect([why, await tools(connections)]).toEqual([why, names.flatMap(ofServer)]);
   }
   expect(gateway.asked).toEqual([]);
 });

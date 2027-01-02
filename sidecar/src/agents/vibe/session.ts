@@ -616,7 +616,7 @@ export class VibeSession implements AgentSession {
     const tool = known && request.toolCall.rawInput == null ? known
       : describe({ kind: known?.kind, title: known?.title, ...request.toolCall });
     // Nothing is asked of a tool that only lets this session read, whatever the mode.
-    const connected = connectedTool(this.connected, tool.name);
+    const connected = connectedTool(this.connected, tool.title);
     if (connected?.connection.reads_only) return select(request.options, "allow_once");
     const decision = decide(tool, {
       mode: this.mode,

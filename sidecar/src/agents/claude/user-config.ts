@@ -15,9 +15,14 @@ export interface ClaudeServers {
   plugins: NamedServer[];
   /** The connectors of their claude.ai account that are on (`claude.ai Linear`), of which their files have the name alone. */
   connectors: string[];
-  /** The names they turned off or refused: Claude Code holds back any server by one of them, whoever gives it. */
-  off: string[];
-  /** Whether a list says which servers alone Claude Code may use. */
+  /**
+   * Every name there is: of all these, even off or refused, and those they turned off or refused.
+   * Another server that took one would be held back by it, or be allowed what theirs was.
+   */
+  names: string[];
+  /** The addresses they refuse a server at, as they wrote them. */
+  refused: string[];
+  /** Whether a list says which servers alone Claude Code may use: theirs, or a file of their organization's. */
   listed: boolean;
 }
 
@@ -35,12 +40,12 @@ export function claudeServers(context: ClaudeConfigContext): ClaudeServers {
 
   const refusals = set("deniedMcpServers").flat();
   const off = strings([field(folder, "disabledMcpServers"), refusals.map((refusal) => field(refusal, "serverName"))]);
-  const on = ([name, declaration]: NamedServer) => !off.includes(name) && !refusals.some((refusal) => refuses(refusal, declaration));
+  const on = ([name, declaration]: NamedServer) => !off.includes(name) && !refusals.some((refusal) => Bun.deepEquals(field(refusal, "serverCommand"), commandOf(declaration) ?? null));
 
-  // Of two by one name Claude Code starts the last of these, where one they refused of the folder's file is none.
-  const refused = strings([field(folder, "disabledMcpjsonServers"), set("disabledMcpjsonServers")]);
-  const shared = entries(field(read(cwd, ".mcp.json"), "mcpServers")).filter(([name]) => !refused.includes(name));
-  const own = new Map([...entries(field(state, "mcpServers")), ...shared, ...entries(field(folder, "mcpServers"))]);
+  // Of two by one name Claude Code starts the last of these, where one they said no to in the folder's file is none.
+  const unwanted = strings([field(folder, "disabledMcpjsonServers"), set("disabledMcpjsonServers")]);
+  const shared = entries(field(read(cwd, ".mcp.json"), "mcpServers"));
+  const own = new Map([...entries(field(state, "mcpServers")), ...shared.filter(([name]) => !unwanted.includes(name)), ...entries(field(folder, "mcpServers"))]);
 
   const plugins: Record<string, unknown> = Object.assign({}, ...set("enabledPlugins"));
   const installed = entries(field(read(home, "plugins", "installed_plugins.json"), "plugins")).filter(([id]) => plugins[id] === true);
@@ -50,26 +55,31 @@ export function claudeServers(context: ClaudeConfigContext): ClaudeServers {
     return servers.map(([name, declaration]): NamedServer => [`plugin:${id.split("@")[0]}:${name}`, declaration]);
   });
 
+  const connectors = strings(field(state, "claudeAiMcpEverConnected"));
   const connected = !set("disableClaudeAiConnectors").includes(true) && env.ENABLE_CLAUDEAI_MCP_SERVERS !== "false";
   return {
     own: [...own].filter(on),
     plugins: [...new Map(brought)].filter(on),
-    connectors: connected ? strings(field(state, "claudeAiMcpEverConnected")).filter((name) => !off.includes(name)) : [],
-    off,
-    listed: set("allowedMcpServers").length > 0,
+    connectors: connected ? connectors.filter((name) => !off.includes(name)) : [],
+    names: [...[...own, ...shared, ...brought].map(([name]) => name), ...connectors, ...off],
+    refused: strings(refusals.map((refusal) => field(refusal, "serverUrl"))),
+    listed: set("allowedMcpServers").length > 0 || read(MANAGED, "managed-mcp.json") !== undefined,
   };
 }
 
 /** A plugin's servers: in its `.mcp.json`, with a table of them or not, and in its manifest. */
 const serversOf = (file: unknown, manifest: unknown): NamedServer[] => [...entries(field(file, "mcpServers") ?? file), ...entries(field(manifest, "mcpServers"))];
 
-/** Whether a refusal of theirs is of this server by its address, where `*` is any text, or by its exact command. Its name is read apart. */
-function refuses(refusal: unknown, declaration: unknown): boolean {
-  const [address, url] = [field(refusal, "serverUrl"), field(declaration, "url")];
-  if (typeof address === "string" && typeof url === "string") {
-    return new RegExp(`^${address.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`, "i").test(url);
-  }
-  return Bun.deepEquals(field(refusal, "serverCommand"), commandOf(declaration) ?? null);
+/**
+ * Whether a refusal by address may be of this one: of its scheme and host, where `*` and a variable
+ * are any text, and of no other port (https's, where the address says none). What the rest of it
+ * covers, Claude Code alone can tell.
+ */
+export function mayRefuse(refusal: string, address: string): boolean {
+  const { protocol, hostname, port } = new URL(address);
+  const [, scheme = "*", host = ""] = /^(?:([^/]*):\/\/)?([^/?#]*)/.exec(refusal.replace(/\$\{[^}]*\}/g, "*")) ?? [];
+  const pattern = `${scheme}://${host}`.replace(/[^\w*]/g, "\\$&").replaceAll("*", ".*");
+  return new RegExp(`^${pattern}(:\\d+)?$`, "i").test(`${protocol}//${hostname}:${port || 443}`);
 }
 
 /** The command and arguments that start a server, for one that is a program. */

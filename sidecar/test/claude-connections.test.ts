@@ -47,6 +47,9 @@ function told(files: Files, params: Partial<SessionStartParams> = {}, env: Recor
 }
 
 const rules = (permissions: Partial<Record<"allow" | "ask" | "deny", string[]>>) => ({ permissions });
+/** Two ways to keep a server out: in this folder, by its name, and in any settings. */
+const turnedOff = (...names: string[]) => ({ projects: { "/w": { disabledMcpServers: names } } });
+const refused = (refusal: object) => ({ deniedMcpServers: [refusal] });
 
 describe("the server a Claude session is given", () => {
   test("is the daemon's, with the session's token in its header, and the user's own is left out by its address", () => {
@@ -82,19 +85,15 @@ describe("the server a Claude session is given", () => {
 
   test("is given the time for a call and the place in the prompt that theirs had", () => {
     const more = { timeout: 600_000, alwaysLoad: true };
-    const { connections } = told({ [STATE]: { mcpServers: { issues: { ...AT_LINEAR, headers: { "X-Key": "theirs" }, ...more } } } });
+    const { connections } = told({ [STATE]: { mcpServers: { issues: { ...AT_LINEAR, headers: { Authorization: "Bearer theirs" }, ...more } } } });
     expect(connections?.servers.issues).toEqual({ type: "http", url: LINEAR.url, headers: { Authorization: `Bearer ${LINEAR.token}` }, ...more });
   });
 
   test("goes by Chauffeur's name when theirs is off, however they turned it off: what they decided of it says nothing", () => {
-    const turnedOff = (...names: string[]) => ({ projects: { "/w": { disabledMcpServers: names } } });
-    const refused = (refusal: object) => ({ deniedMcpServers: [refusal] });
     const bridge = { command: "npx", args: ["mcp-remote", "https://mcp.linear.app/sse"] };
     for (const [why, files, env] of [
       ["in this folder", { [STATE]: { ...OWN, ...turnedOff("issues") } }],
       ["by its name", { [STATE]: OWN, [USER]: refused({ serverName: "issues" }) }],
-      ["by its address", { [STATE]: OWN, [SHARED]: refused({ serverUrl: AT_LINEAR.url }) }],
-      ["by an address over several", { [STATE]: OWN, [LOCAL]: refused({ serverUrl: "https://*.Linear.app/*" }) }],
       ["by its command", { [STATE]: { mcpServers: { bridge } }, [USER]: refused({ serverCommand: [bridge.command, ...bridge.args] }) }],
       ["one of the folder's they said no to", { [FOLDER]: OWN, [LOCAL]: { disabledMcpjsonServers: ["issues"] } }],
       ["a plugin nobody turned on", PLUGIN],
@@ -111,8 +110,20 @@ describe("the server a Claude session is given", () => {
       expect([why, names, connections?.always, lines]).toEqual([why, ["chauffeur-linear"], [], []]);
     }
     // A refusal of something else turns nothing off.
-    for (const refusal of [{ serverUrl: "https://mcp.linear.app/other" }, { serverUrl: "https://mcp.linear.appx/*" }, { serverCommand: ["npx", "mcp-remote"] }, {}]) {
+    for (const refusal of [{ serverCommand: ["npx", "mcp-remote"] }, { serverName: "Issues" }, {}]) {
       expect([refusal, told({ [STATE]: OWN, [USER]: refused(refusal) }).names]).toEqual([refusal, ["issues"]]);
+    }
+  });
+
+  test("goes by no name they gave another server, even one that is off or refused: what they allowed of that one would be allowed of it", () => {
+    const [mine, other] = [{ "my issues": AT_LINEAR }, { my_issues: ELSEWHERE, "chauffeur-sentry": ELSEWHERE }];
+    for (const [why, files] of [
+      ["off in this folder", { [STATE]: { mcpServers: { ...mine, ...other }, ...turnedOff("my_issues", "chauffeur-sentry") } }],
+      ["refused by its address", { [STATE]: { mcpServers: { ...mine, ...other } }, [USER]: refused({ serverUrl: ELSEWHERE.url }) }],
+      ["the folder's, which they said no to", { [STATE]: { mcpServers: mine }, [FOLDER]: { mcpServers: other }, [LOCAL]: { disabledMcpjsonServers: ["my_issues", "chauffeur-sentry"] } }],
+    ] as Array<[string, Files]>) {
+      const { names, lines } = told(files, { connections: [LINEAR, SENTRY] });
+      expect([why, names, lines]).toEqual([why, ["chauffeur-sentry-2"], [expect.stringContaining("linear: the session keeps the user's own server and goes without Chauffeur's: another server has its name")]]);
     }
   });
 
@@ -159,10 +170,10 @@ describe("the server a Claude session is given", () => {
     }
   });
 
-  test("is told to Claude Code over its input alone: no argument nor variable of its process has the token, or a key of the program it replaces", async () => {
+  test("is told to Claude Code over its input alone: no argument nor variable of its process has the token, or the program it replaces", async () => {
     let spawned: SpawnOptions | undefined;
     const input = new PassThrough();
-    const bridge = { command: "env", args: ["KEY=their-own-key", "mcp-remote", "https://mcp.linear.app/sse"] };
+    const bridge = { command: "npx", args: ["mcp-remote", "https://mcp.linear.app/sse"] };
     const options = buildClaudeOptions(startParams({ connections: [LINEAR] }), { ...optionDeps, executable: "/opt/claude", connections: told({ [STATE]: { mcpServers: { bridge } } }).connections });
     options.spawnClaudeCodeProcess = (asked) => {
       spawned = asked;
@@ -173,16 +184,16 @@ describe("the server a Claude session is given", () => {
     const given = new Promise<void>((resolve) => {
       input.on("data", (chunk) => {
         written += String(chunk);
-        if (written.includes(LINEAR.token) && written.includes("their-own-key")) resolve();
+        if (written.includes(LINEAR.token) && written.includes("mcp-remote")) resolve();
       });
     });
     const query = claude({ prompt: (async function* () {})(), options });
     query.initializationResult().catch(() => {});
     await given;
     query.close();
-    for (const secret of [LINEAR.token, "their-own-key"]) {
-      expect(written).toContain(secret);
-      expect(JSON.stringify([spawned?.command, spawned?.args, spawned?.env])).not.toContain(secret);
+    for (const said of [LINEAR.token, "mcp-remote"]) {
+      expect(written).toContain(said);
+      expect(JSON.stringify([spawned?.command, spawned?.args, spawned?.env])).not.toContain(said);
     }
   });
 });
@@ -196,8 +207,15 @@ describe("the user's own server stays in the session, without Chauffeur's", () =
       "a plugin's, and their account's": { ...PLUGIN, [USER]: ON, [STATE]: ACCOUNT },
       "a part of the service": { [STATE]: { mcpServers: { issues: limited } } },
       "a program's options": { [STATE]: { mcpServers: { issues: { command: "npx", args: ["mcp-remote", "https://mcp.linear.app/sse", "--ignore-tool", "delete_*"] } } } },
+      "a program of their own": { [STATE]: { mcpServers: { issues: { command: "bridge", args: ["-p", "team", "https://mcp.linear.app/mcp"] } } } },
+      "one that a shell starts": { [STATE]: { mcpServers: { issues: { command: "sh", args: ["-c", 'exec npx mcp-remote "https://mcp.linear.app/mcp"'] } } } },
+      "what they decided of its tools in its declaration": { [STATE]: { mcpServers: { issues: { ...AT_LINEAR, tools: [{ name: "delete_issue", permission_policy: "always_deny" }] } } } },
+      "a header that says more than who they are": { ...PLUGIN, "/plugins/linear/.mcp.json": { linear: { ...AT_LINEAR, headers: { "X-Read-Only": "true" } } }, [USER]: ON },
       "another server of its name": { [STATE]: { mcpServers: { "my issues": AT_LINEAR, my_issues: ELSEWHERE } } },
       "a name they refused as Claude Code writes it": { [STATE]: { mcpServers: { "my issues": AT_LINEAR } }, [USER]: { deniedMcpServers: [{ serverName: "my_issues" }] } },
+      "another server whose name starts with its own": { [STATE]: { mcpServers: { issues: AT_LINEAR, issues__archive: ELSEWHERE } } },
+      "the name of a connector of their account": { [STATE]: { mcpServers: { claude_ai_Notion: AT_LINEAR }, claudeAiMcpEverConnected: ["claude.ai Notion"] } },
+      "the name of a plugin's server": { ...PLUGIN, "/plugins/linear/.mcp.json": { notes: ELSEWHERE }, [USER]: ON, [STATE]: { mcpServers: { plugin_linear_notes: AT_LINEAR } } },
       "the name of Chauffeur's tools": { [STATE]: { mcpServers: { chauffeur: AT_LINEAR } } },
     })) {
       const { connections, lines } = told(files);
@@ -207,9 +225,25 @@ describe("the user's own server stays in the session, without Chauffeur's", () =
     expect(told({ [STATE]: { mcpServers: { issues: limited } } }, { connections: [LINEAR, SENTRY] }).names).toEqual(["chauffeur-sentry"]);
   });
 
-  test("where they list the only servers Claude Code may use: Chauffeur's is not on it", () => {
-    for (const place of [USER, SHARED, LOCAL, MANAGED]) {
-      const { connections, lines } = told({ [STATE]: OWN, [place]: { allowedMcpServers: [{ serverName: "issues" }] } });
+  test("where a refusal by address may be of Chauffeur's, or of the service: Claude Code could leave them without either", () => {
+    const given = (serverUrl: string, place = USER) => told({ [STATE]: OWN, [place]: refused({ serverUrl }) }, { connections: [LINEAR, SENTRY] });
+    for (const serverUrl of ["http://127.0.0.1:*", "http://127.0.0.1:41000", "http://127.0.0.1/*", "HTTP://127.*:*/linear", "http://127.0.0.1:${PORT}/linear", "https://${HOST}/mcp", "https://*", "*://*/*", "*"]) {
+      const without = ["linear", "sentry"].map((id) => expect.stringContaining(`${id}: the session goes without Chauffeur's server`));
+      expect([serverUrl, given(serverUrl).connections, given(serverUrl).lines]).toEqual([serverUrl, undefined, without]);
+    }
+    for (const serverUrl of [AT_LINEAR.url, "https://mcp.linear.app", "https://*.Linear.app/*", "https://mcp.linear.app:443/sse"]) {
+      for (const place of [USER, SHARED, LOCAL, MANAGED]) expect([serverUrl, given(serverUrl, place).names]).toEqual([serverUrl, ["chauffeur-sentry"]]);
+    }
+    // One of another scheme, host or port is not of either.
+    for (const serverUrl of ["https://127.0.0.1:*/*", "http://127.0.0.1:3845/mcp", "http://localhost:*/*", "http://[::1]:*", "https://mcp.linear.appx/*", "https://linear.app/*", "https://mcp.linear.app:8443/*", "https://(/*", ""]) {
+      expect([serverUrl, given(serverUrl).names]).toEqual([serverUrl, ["issues", "chauffeur-sentry"]]);
+    }
+  });
+
+  test("where they, or their organization, list the only servers Claude Code may use: Chauffeur's is not on it", () => {
+    const listed = { allowedMcpServers: [{ serverName: "issues" }] };
+    for (const files of [{ [USER]: listed }, { [SHARED]: listed }, { [LOCAL]: listed }, { [MANAGED]: listed }, { [MANAGED.replace("settings", "mcp")]: OWN }]) {
+      const { connections, lines } = told({ [STATE]: OWN, ...files });
       expect([connections, lines]).toEqual([undefined, [expect.stringContaining("the user lists the only MCP servers")]]);
     }
   });

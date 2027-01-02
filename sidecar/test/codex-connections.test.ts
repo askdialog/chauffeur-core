@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { HookMetadata } from "../src/agents/codex/generated/v2/HookMetadata.ts";
 import { CodexSession } from "../src/agents/codex/session.ts";
 import { silentLogger } from "../src/log.ts";
 import type { JsonValue, SessionStartParams } from "../src/protocol.ts";
@@ -22,8 +23,8 @@ interface User {
   repo?: Config;
   /** The files of their Codex home. */
   files?: Record<string, unknown>;
-  /** What their hooks run on. */
-  hooks?: string[];
+  /** Their hooks, each one before a tool is used and on, unless said. */
+  hooks?: Array<Partial<HookMetadata>>;
   /** The thread's servers, as Codex reports them. */
   servers?: unknown[];
   /** How they signed in to Codex: with their ChatGPT account, unless said. */
@@ -53,7 +54,7 @@ async function started(params: Partial<SessionStartParams> = {}, { config = {}, 
       if (unread) server.handlers["config/read"] = () => Promise.reject(new Error("unreadable"));
       server.mcpServers = servers;
       server.handlers.getAuthStatus = () => ({ authMethod, authToken: null, requiresOpenaiAuth: true });
-      server.handlers["hooks/list"] = () => ({ data: [{ cwd: "/w", warnings: [], errors: [], hooks: hooks.map((matcher) => ({ eventName: "preToolUse", matcher })) }] });
+      server.handlers["hooks/list"] = () => ({ data: [{ cwd: "/w", warnings: [], errors: [], hooks: hooks.map((hook) => ({ source: "user", enabled: true, eventName: "preToolUse", matcher: null, ...hook })) }] });
       return server;
     },
     resolveExecutable: () => "/usr/local/bin/codex",
@@ -107,7 +108,8 @@ describe("the server a Codex thread is given", () => {
   test("is the user's own entry with another address and key: what it hides and how it asks stays as they wrote it", async () => {
     const notes = { url: "https://notes.example/mcp" };
     const said = { default_tools_approval_mode: "prompt", disabled_tools: ["delete_issue"], tools: { create_issue: mode("approve") } };
-    const config = { mcp_servers: { ...own({ ...said, enabled: true }).mcp_servers, notes } };
+    // What Codex itself gives of an entry that says nothing of it.
+    const config = { mcp_servers: { ...own({ ...said, enabled: true, environment_id: "local", tool_timeout_sec: null }).mcp_servers, notes } };
     expect(await told({ config })).toEqual([ours("issues"), []]);
     // By another way to write the header, theirs would be sent beside.
     expect((await told({ config: own({ http_headers: { authorization: "Bearer theirs" } }) }))[0]).toEqual({ ...ours("issues"), "mcp_servers.issues.http_headers": { authorization: KEY.Authorization } });
@@ -130,6 +132,9 @@ describe("the server a Codex thread is given", () => {
       expect(await told({ config, files: PLUGIN })).toEqual([{ ...ours("chauffeur-linear"), ...NO_APP }, []]);
       expect(await told({ config: { ...config, ...own() }, files: PLUGIN })).toEqual([{ ...ours("issues"), ...NO_APP }, []]);
     }
+    // No more than a hook for something else, for other tools by their names, that is off, or of Chauffeur's own.
+    const hooks: User["hooks"] = [{ eventName: "stop" }, { matcher: "Bash|apply_patch" }, { matcher: "*", enabled: false }, { matcher: "^(Bash|apply_patch|mcp__.*)$", source: "sessionFlags" }];
+    expect(await told({ files: PLUGIN, hooks })).toEqual([{ ...ours("chauffeur-linear"), ...NO_APP }, []]);
   });
 
   test("goes by a name that none of theirs has, as Codex writes them in a tool's: it would rename both", async () => {
@@ -172,6 +177,11 @@ describe("the user's own server stays in the thread, without Chauffeur's", () =>
       "a program": { config: { mcp_servers: { issues: { command: "npx", args: ["mcp-remote", AT_LINEAR] } } } },
       "a key from their environment": { config: own({ bearer_token_env_var: "LINEAR_KEY" }) },
       "headers from their environment": { config: own({ env_http_headers: { Authorization: "LINEAR_KEY" } }) },
+      "headers that a program of theirs gives": { config: own({ http_headers_helper: "my-key" }) },
+      "a header that says more than who they are": { config: own({ http_headers: { Authorization: "Bearer theirs", "X-Read-Only": "true" } }) },
+      "a sign-in they limited": { config: own({ scopes: ["read"] }) },
+      "a sign-in of their own": { config: own({ oauth: { client_id: "theirs" } }) },
+      "a plugin's server that says more than where it is": { files: { ...PLUGIN, "plugins/cache/openai-curated/linear/1.0.0/.mcp.json": { linear: { url: AT_LINEAR, tool_timeout_sec: 600 } } }, config: { plugins: plugins() }, authMethod: "apikey" },
       "a part of the service": { config: own({ url: `${AT_LINEAR}/my-team` }) },
       "a name Codex would split": { config: { mcp_servers: { "my.issues": one } } },
       "a server, and an app that asks for all": { config: { ...own(), ...settings({ default_tools_approval_mode: "prompt" }).config }, files: PLUGIN },
@@ -179,7 +189,11 @@ describe("the user's own server stays in the thread, without Chauffeur's", () =>
       "an app with a tool they turned off": settings({ tools: { "linear.archive_issue": { enabled: false, approval_mode: null } } }),
       "an app that asks for all": settings({ default_tools_approval_mode: "prompt" }),
       "every app asks for all": { config: { apps: { _default: app({ default_tools_approval_mode: "prompt" }) } }, files: PLUGIN },
-      "a hook on the apps": { files: PLUGIN, hooks: ["mcp__codex_apps__linear__delete_.*"] },
+      "a hook on the app": { files: PLUGIN, hooks: [{ matcher: "mcp__codex_apps__linear__delete_.*" }] },
+      "a hook on a tool of the app, by its name": { files: PLUGIN, hooks: [{ matcher: "Bash|mcp__codex_apps__linear__delete_issue" }] },
+      "a hook by a pattern that may be of the app": { files: PLUGIN, hooks: [{ matcher: "^mcp__.*__linear__get_issue$", eventName: "postToolUse" }] },
+      "a hook on every tool": { files: PLUGIN, hooks: [{ eventName: "permissionRequest" }] },
+      "a hook on all the model says": { files: PLUGIN, hooks: [{ eventName: "postModelRequest" }] },
     })) {
       const [config, lines] = await told(user);
       expect([why, config, lines]).toEqual([why, {}, [expect.stringContaining("linear: the session keeps the user's own server")]]);

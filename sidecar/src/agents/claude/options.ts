@@ -324,7 +324,7 @@ export function buildClaudeOptions(params: SessionStartParams, deps: OptionDeps)
     const { servers, denied, always } = deps.connections;
     options.mcpServers = { ...options.mcpServers, ...servers };
     // Any program of this machine reads a command line: their tokens go in over the input, and so does
-    // the command of a program of the user's that is refused, which may hold a key.
+    // what the session leaves out of the user's own.
     options.mcpServersDelivery = options.settingsDelivery = "initialize";
     settings.deniedMcpServers = [...(settings.deniedMcpServers ?? []), ...denied];
     // Claude Code is told too: auto mode would check a call that the chat alone allows.

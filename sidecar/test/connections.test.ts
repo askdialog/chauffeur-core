@@ -43,13 +43,16 @@ describe("a session's start", () => {
 describe("the user's own server of a connected service", () => {
   const services = (declaration: unknown) => [LINEAR, SENTRY].filter((connection) => reaches(connection, declaration)).map(({ id }) => id);
 
-  test("is known by where it is reached, whatever the path, or by the address it hands its program", () => {
+  test("is known by the service's host, wherever its declaration names it", () => {
     for (const [declaration, id] of [
       [{ type: "http", url: "https://mcp.linear.app/mcp" }, "linear"],
       [{ type: "sse", url: "https://mcp.linear.app/sse" }, "linear"],
       [{ url: "https://mcp.sentry.dev/mcp/my-organization/my-project" }, "sentry"],
       [{ command: "npx", args: ["-y", "mcp-remote", "https://mcp.linear.app/sse"] }, "linear"],
-      [{ command: "sh", args: ["-c", "exec npx mcp-remote https://mcp.sentry.dev/mcp"] }, "sentry"],
+      [{ command: "sh", args: ["-c", 'exec npx mcp-remote "https://mcp.sentry.dev/mcp"'] }, "sentry"],
+      [{ command: "sh", args: ["-c", "URL='https://mcp.linear.app/mcp'; exec npx mcp-remote $URL"] }, "linear"],
+      [{ command: "bridge", args: ["--host=MCP.Linear.app"] }, "linear"],
+      [{ command: "bridge", env: { MCP_URL: "https://mcp.linear.app/mcp" } }, "linear"],
       [{ command: "npx mcp-remote https://mcp.linear.app/mcp" }, "linear"],
       [{ command: ["npx", "mcp-remote", "https://mcp.linear.app/mcp"] }, "linear"],
     ] as const) {
@@ -57,12 +60,9 @@ describe("the user's own server of a connected service", () => {
     }
   });
 
-  test("is not one that only looks like it", () => {
+  test("is not one that never names it", () => {
     for (const declaration of [
-      { url: "https://mcp.linear.app.elsewhere.example/mcp" },
-      { url: "https://elsewhere.example/?next=https://mcp.linear.app/mcp" },
-      { url: "http://mcp.linear.app/mcp" },
-      { url: "https://mcp.linear.app:8443/mcp" },
+      { url: "https://linear.app/mcp" },
       { command: "npx", args: ["linear-mcp-server"] },
       { url: 3 },
       {},
@@ -73,21 +73,52 @@ describe("the user's own server of a connected service", () => {
     }
   });
 
-  test("has a limit of theirs when it is set for a part of the service, or its program is told more than where that is", () => {
-    for (const [limited, declaration] of [
-      [false, { url: "https://mcp.sentry.dev/mcp" }],
-      [false, { url: "https://mcp.sentry.dev/sse/" }],
-      [false, { url: "https://mcp.sentry.dev" }],
-      [false, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.sentry.dev/mcp"] }],
-      [false, { command: "sh -c", args: ["exec npx mcp-remote  https://mcp.sentry.dev/mcp"] }],
-      [true, { url: "https://mcp.sentry.dev/mcp/my-organization/my-project" }],
-      [true, { url: "https://mcp.sentry.dev/mcp?skills=triage" }],
-      [true, { command: "npx", args: ["mcp-remote", "https://mcp.sentry.dev/mcp", "--ignore-tool", "delete_*"] }],
-      [true, { command: "proxy", args: ["--read-only", "https://mcp.sentry.dev/mcp"] }],
-      [true, { command: "bridge", args: ["https://mcp.linear.app/mcp", "https://mcp.sentry.dev/mcp"] }],
-    ] as const) {
-      expect([declaration, limitOf(declaration) !== undefined]).toEqual([declaration, limited]);
+  test("comes to the same as the connection's only at the service's own address, or through the program known for it, told nothing more", () => {
+    const at = "https://mcp.sentry.dev/mcp";
+    for (const same of [
+      { url: at },
+      { url: "https://mcp.sentry.dev/sse/" },
+      { url: "https://mcp.sentry.dev" },
+      { command: "npx", args: ["-y", "mcp-remote", at] },
+      { command: "bunx", args: ["mcp-remote@latest", at] },
+      { command: "pnpm", args: ["dlx", "mcp-remote", at] },
+      { command: "npx mcp-remote", args: [at] },
+    ]) {
+      expect([same, limitOf(SENTRY, same)]).toEqual([same, undefined]);
     }
+    for (const other of [
+      { url: `${at}/my-organization/my-project` },
+      { url: `${at}?skills=triage` },
+      { url: "http://mcp.sentry.dev/mcp" },
+      { url: "https://mcp.sentry.dev:8443/mcp" },
+      { url: "https://mcp.sentry.dev.elsewhere.example/mcp" },
+      { url: `https://elsewhere.example/?next=${at}` },
+      { url: `\${SENTRY_URL:-${at}}` },
+      { command: "npx", args: ["mcp-remote", at, "--ignore-tool", "delete_*"] },
+      { command: "npx", args: ["-p", "mcp-remote", "mcp-remote", at] },
+      { command: "bridge", args: ["-p", "team", at] },
+      { command: "bridge", args: [at] },
+      { command: "bridge", args: ["https://mcp.linear.app/mcp", at] },
+      { command: "sh", args: ["-c", `exec npx mcp-remote ${at}`] },
+    ]) {
+      expect([other, limitOf(SENTRY, other)]).toEqual([other, "it is a part of the service, or a way to it of their own"]);
+    }
+  });
+
+  test("comes to the same only when it sets nothing else than how they sign in, and what holds for the one in its place", () => {
+    const at = { url: "https://mcp.sentry.dev/mcp" };
+    const program = { command: "npx", args: ["mcp-remote", at.url] };
+    for (const [declaration, more] of [
+      [{ ...at, type: "http", headers: { authorization: "Bearer theirs" }, timeout: 3 }, undefined],
+      [{ ...at, http_headers: { Authorization: "Bearer theirs" }, oauth_resource: at.url }, undefined],
+      [{ ...program, env: {}, scopes: [], prompt: "", tools: null }, undefined],
+      [{ ...at, headers: { Authorization: "Bearer theirs", "X-Team": "ops" } }, "it sets header x-team"],
+      [{ ...program, env: { MCP_REMOTE_CONFIG_DIR: "/work" } }, "it sets env"],
+      [{ ...at, scopes: ["read"], readOnly: false, limit: 0 }, "it sets scopes and readOnly and limit"],
+    ] as Array<[object, string | undefined]>) {
+      expect([declaration, limitOf(SENTRY, declaration, /^timeout$/)]).toEqual([declaration, more]);
+    }
+    expect(limitOf(SENTRY, { ...at, timeout: 3 })).toBe("it sets timeout");
   });
 });
 
@@ -109,6 +140,9 @@ describe("the name a connection's server goes by", () => {
   test("is none of their others', as agents write them: one that differs by a sign would be the same to some", () => {
     expect(named([], ["chauffeur-linear", "chauffeur-linear-2"])).toEqual(["chauffeur-linear-3", []]);
     expect(named([], ["chauffeur_linear"])).toEqual(["chauffeur-linear-2", []]);
+    // One that starts with it is the same too: `mcp__chauffeur-linear__old__create_issue` could be a tool of either.
+    expect(named([], ["chauffeur-linear__old"])).toEqual(["chauffeur-linear-2", []]);
+    expect(named([], ["chauffeur-linear-old", "chauffeur"])).toEqual(["chauffeur-linear", []]);
   });
 
   test("is none when theirs could not be replaced to the letter: the session keeps it, and the log says why", () => {
@@ -117,6 +151,8 @@ describe("the name a connection's server goes by", () => {
       ["it is a program", [{ name: "issues", unlike: "it is a program" }], []],
       ["it is an app", [{ unlike: "it is an app" }], []],
       ["another server has its name", [{ name: "my_issues" }], ["my-issues"]],
+      ["another server has its name", [{ name: "issues" }], ["issues__archive"]],
+      ["another server has its name", [{ name: "issues__archive" }], ["issues"]],
       ["another server has its name", [{ name: "chauffeur" }], []],
     ] as Array<[string, Theirs[], string[]]>) {
       expect(named(theirs, taken)).toEqual([undefined, [`linear: the session keeps the user's own server and goes without Chauffeur's: ${why}`]]);
