@@ -116,7 +116,7 @@ domTest("Tab goes from the results, one stop, to the row, and Escape closes ⌘K
   daemon.hits = [1, 2, 3].map(hit);
   await fill("input", "latency");
   await until(() => document.querySelectorAll('[data-testid="search-hit"]').length === 3);
-  document.querySelector<HTMLElement>('[data-testid="search-filters"] select:last-child')!.focus();
+  document.querySelector<HTMLElement>('[data-testid="search-filters"] button:last-child')!.focus();
   await pressTab();
   expect(document.activeElement?.getAttribute("data-testid")).toBe("search-hit");
   await pressTab();
@@ -148,4 +148,14 @@ domTest("an input method's keys are its own, and Down with nothing found leaves 
   await key("ArrowDown");
   await key("Enter");
   expect(useApp.getState().switcherOpen).toBe(true);
+});
+
+domTest("a filter picked leaves the keyboard in the search, for its results", file, async ({ render, click, fill, until }) => {
+  const daemon = await open(render);
+  daemon.hits = [hit(1)];
+  await fill("input", "latency");
+  await until(() => document.querySelectorAll('[data-testid="search-hit"]').length === 1);
+  await click('[data-testid="search-filters"] button');
+  await click('[role=option][data-value="archived"]');
+  expect([document.querySelector('[data-testid="search-filters"] button')?.textContent, document.activeElement]).toEqual(["Archived", document.querySelector("input")]);
 });

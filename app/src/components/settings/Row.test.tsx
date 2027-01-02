@@ -61,3 +61,36 @@ domTest("a change under way takes the keyboard from no control, and the next one
   await dom.until(() => lines.every((line, i) => document.querySelector(line)?.getAttribute("aria-checked") === String(i === 1)));
   expect(daemon.changes).toEqual([{ prompt_suggestions: false }, { agent_browser: true }]);
 });
+
+domTest("a field's suggestions open in the app's own list: all of them, then those that hold what is typed", file, async (dom) => {
+  const daemon = await settingsWindow(dom, { link: "font-code", settings: appSettings({ appearance: { ...appearance, code_font: "Menlo" } }) });
+  const font = '[data-testid="font-code"]';
+  const offered = () => options().map((option) => option.textContent);
+  await dom.click(font);
+  expect(offered().length).toBe(8);
+  await dom.fill(font, "geist");
+  expect(offered()).toEqual(["Geist Mono"]);
+  await press("Escape");
+  expect([offered(), !!document.querySelector('[role="dialog"]'), daemon.changes]).toEqual([[], true, []]);
+  await press("ArrowDown");
+  await press("Enter");
+  expect([offered(), document.querySelector<HTMLInputElement>(font)?.value]).toEqual([[], "Geist Mono"]);
+  // Another font than those is as good, and Enter keeps it as typed.
+  await dom.fill(font, "Mono");
+  await press("Enter");
+  expect(daemon.changes).toEqual(["Geist Mono", "Mono"].map((code_font) => ({ appearance: { code_font } })));
+});
+
+domTest("a suggestion clicked is saved once, the field keeping the keyboard", file, async (dom) => {
+  const daemon = await settingsWindow(dom, { link: "font-code" });
+  const field = document.querySelector<HTMLElement>('[data-testid="font-code"]')!;
+  field.focus();
+  await dom.click('[data-testid="font-code"]');
+  const fira = options().find((option) => option.textContent === "Fira Code")!;
+  const down = new window.MouseEvent("mousedown", { bubbles: true, cancelable: true });
+  await act(async () => void fira.dispatchEvent(down));
+  expect([down.defaultPrevented, options().length]).toEqual([true, 8]);
+  await act(async () => fira.click());
+  await act(async () => field.blur());
+  expect([daemon.changes, options()]).toEqual([[{ appearance: { code_font: "Fira Code" } }], []]);
+});

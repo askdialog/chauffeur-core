@@ -1,13 +1,13 @@
 // What the pages of Settings are made of: a setting's line, with its name, one sentence, its control
 // and, once changed, the way back to its first value; and the controls the lines share.
 
-import { ChevronRight, RotateCcw } from "lucide-react";
-import { createContext, type CSSProperties, type ReactNode, type Ref, useContext, useEffect, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
+import { createContext, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, useContext, useEffect, useId, useRef, useState } from "react";
 import { useDesktopNotifications } from "@/lib/desktopNotifications";
 import { plural } from "@/lib/reviews";
 import { isModified, type Now, type SettingId, settingOf, whereText } from "@/lib/settings";
 import type { Update } from "@/state/settings";
-import { Button, cx, inputClass, Select, type SelectOption, Toggle } from "../ui";
+import { Button, cx, inputClass, Popover, searchFieldProps, Select, type SelectOption, Toggle } from "../ui";
 
 /** The keyboard goes to it with `focus`; `lit`, it stands out. */
 export type Found = { id: SettingId; focus: boolean; lit: boolean };
@@ -185,7 +185,12 @@ export function Choice<T extends string | number>({ id, title, value, choices, t
   );
 }
 
-/** Text saved when the field loses the keyboard, or on Enter. */
+const FIELD_WIDTH = 208;
+
+/**
+ * Text saved when the field loses the keyboard, or on Enter. Suggestions open under it, those that
+ * hold what is typed; any other text is as good.
+ */
 export function TextControl({ id, value, placeholder, suggestions = [], disabled, style, onSave }: {
   id: string;
   value: string;
@@ -196,19 +201,61 @@ export function TextControl({ id, value, placeholder, suggestions = [], disabled
   onSave: (value: string) => void;
 }) {
   const [text, setText] = useState(value);
+  const [open, setOpen] = useState(false);
+  /** The suggestion the arrows are on: none until they move, Enter then saving the text. */
+  const [active, setActive] = useState(-1);
+  const field = useRef<HTMLInputElement>(null);
+  const list = useId();
   useEffect(() => setText(value), [value]);
-  const save = () => {
-    if (text.trim() !== value) onSave(text.trim());
+  // All of them until something else is typed: a name already saved would hide the others.
+  const offered = text === value ? suggestions : suggestions.filter((name) => name.toLowerCase().includes(text.trim().toLowerCase()));
+  const shown = open && offered.length > 0;
+  const show = (on: boolean) => {
+    setOpen(on);
+    setActive(-1);
+  };
+  const save = (next: string) => {
+    show(false);
+    setText(next);
+    if (next.trim() !== value) onSave(next.trim());
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Enter") save((shown && offered[active]) || text);
+    if (!offered.length || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+    event.preventDefault();
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    setOpen(true);
+    setActive((at) => (at < 0 ? (step > 0 ? 0 : offered.length - 1) : (at + step + offered.length) % offered.length));
   };
   return (
     <>
-      <input {...named(id)} value={text} placeholder={placeholder} list={suggestions.length ? `${id}-suggestions` : undefined}
-        onChange={(event) => setText(event.target.value)} onBlur={save} onKeyDown={(event) => event.key === "Enter" && save()}
-        disabled={disabled} spellCheck={false} style={style} className={cx(inputClass, "!w-52")} data-testid={id} />
-      {suggestions.length > 0 && (
-        <datalist id={`${id}-suggestions`}>
-          {suggestions.map((name) => <option key={name} value={name} />)}
-        </datalist>
+      <span className="relative">
+        <input ref={field} {...named(id)} {...searchFieldProps} value={text} placeholder={placeholder} disabled={disabled} style={{ ...style, width: FIELD_WIDTH }}
+          {...(suggestions.length > 0 && {
+            role: "combobox", "aria-autocomplete": "list", "aria-expanded": shown, "aria-controls": list,
+            "aria-activedescendant": shown && active >= 0 ? `${list}-${active}` : undefined,
+          })}
+          onChange={(event) => {
+            setText(event.target.value);
+            show(true);
+          }}
+          onClick={() => show(true)} onBlur={() => save(text)} onKeyDown={onKeyDown} className={cx(inputClass, suggestions.length > 0 && "!pr-6")} data-testid={id} />
+        {suggestions.length > 0 && <ChevronDown size={12} className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-faint" />}
+      </span>
+      {shown && (
+        <Popover anchor={field} width={FIELD_WIDTH} height={offered.length * 28 + 10} onClose={() => show(false)} testId={`${id}-suggestions`}>
+          <div id={list} role="listbox" aria-labelledby={titleId(id)} className="min-h-0 overflow-y-auto p-1">
+            {offered.map((name, i) => (
+              <div key={name} id={`${list}-${i}`} role="option" aria-selected={name === value}
+                // The field keeps the keyboard: losing it saves what is typed.
+                onMouseDown={(event) => event.preventDefault()} onMouseMove={() => active !== i && setActive(i)} onClick={() => save(name)}
+                className={cx("flex h-7 cursor-default items-center gap-2 rounded-[5px] px-2 text-[12.5px] text-fg", active === i && "bg-hover")}>
+                <span className="min-w-0 flex-1 truncate">{name}</span>
+                {name === value && <Check size={14} className="shrink-0" />}
+              </div>
+            ))}
+          </div>
+        </Popover>
       )}
     </>
   );

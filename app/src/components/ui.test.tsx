@@ -1,8 +1,8 @@
-import { expect, spyOn } from "bun:test";
-import { act, useState } from "react";
+import { expect, spyOn, test } from "bun:test";
+import { act, useRef, useState } from "react";
 import { domTest } from "@/test/dom";
 import { createPortal } from "react-dom";
-import { Field, Modal, Select } from "./ui";
+import { Field, Modal, Popover, Select } from "./ui";
 
 domTest("an autofocus modal contains keyboard focus and restores its trigger", import.meta.path, async ({ render, click }) => {
   function Page() {
@@ -108,4 +108,49 @@ domTest("the keys an open menu takes stop there, not in the form around it", imp
   };
   for (const key of ["ArrowDown", "ArrowUp", "Home", "End", "k", "Enter", " ", "Tab"]) await press(key);
   expect(heard).toEqual(["k"]);
+});
+
+domTest("a menu opened from a panel takes its clicks and Escape first, then the panel does", import.meta.path, async ({ render, click }) => {
+  const picked: string[] = [];
+  function Page() {
+    const [open, setOpen] = useState(true);
+    const anchor = useRef<HTMLButtonElement>(null);
+    const options = [{ value: "a", label: "A" }, { value: "b", label: "B" }];
+    return <>
+      <button ref={anchor}>Panel</button>
+      {open && <Popover anchor={anchor} width={200} height={100} onClose={() => setOpen(false)} testId="panel"><Select value="a" options={options} onChange={(value) => picked.push(value)} testId="pick" /></Popover>}
+    </>;
+  }
+  await render(<Page />);
+  const shown = () => [document.querySelector('[data-testid="panel"]'), document.querySelector("[role=listbox]")].map(Boolean);
+  const press = (target: EventTarget, event: Event) => act(async () => void target.dispatchEvent(event));
+  await click('[data-testid="pick"]');
+  await press(document.querySelector('[data-value="b"]')!, new window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  expect(shown()).toEqual([true, true]);
+  await click('[role=option][data-value="b"]');
+  expect([picked, shown()]).toEqual([["b"], [true, false]]);
+  await click('[data-testid="pick"]');
+  for (const left of [[true, false], [false, false]]) {
+    await press(window, new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(shown()).toEqual(left);
+  }
+});
+
+domTest("a letter goes to the next choice that starts with it", import.meta.path, async ({ render, click, until }) => {
+  await render(<Select value="Paris" options={["Paris", "Porto", "Rome", "Prague"].map((label) => ({ value: label, label }))} onChange={() => {}} testId="pick" />);
+  await click('[data-testid="pick"]');
+  await until(() => document.activeElement?.getAttribute("role") === "listbox");
+  const on = async (key: string) => {
+    await act(async () => void document.activeElement?.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true })));
+    return document.getElementById(document.activeElement?.getAttribute("aria-activedescendant") ?? "")?.textContent;
+  };
+  expect([await on("p"), await on("P"), await on("p"), await on("r"), await on("z")]).toEqual(["Porto", "Prague", "Paris", "Rome", "Rome"]);
+});
+
+test("the app opens its own menus, never the system's", async () => {
+  const native: string[] = [];
+  for await (const file of new Bun.Glob("**/*.tsx").scan(`${import.meta.dir}/..`)) {
+    if (!file.endsWith(".test.tsx") && /<(select|datalist)\b/.test(await Bun.file(`${import.meta.dir}/../${file}`).text())) native.push(file);
+  }
+  expect(native).toEqual([]);
 });

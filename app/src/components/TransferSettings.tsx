@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { AppSettings, SettingsUpdate, TransferMachine, WorkerConfiguration } from "@chauffeur/protocol";
 import { Plus, X } from "lucide-react";
 import { transferCopy } from "@/lib/transfer";
-import { Button, cx, Field, IconButton, inputClass } from "./ui";
+import { Button, cx, Field, IconButton, inputClass, Select, selectFieldClass } from "./ui";
 
 // In-memory drafts survive leaving the panel; each daemon's file owns its draft.
 const drafts = new Map<string, { controller: string; rows: TransferMachine[] }>();
@@ -147,9 +147,8 @@ export function CloudConfiguration({ settings, update, busy }: {
       <input className={inputClass} value={draft.project} placeholder="my-project" disabled={busy} spellCheck={false} onChange={(event) => setDraft({ ...draft, project: event.target.value })} data-testid="worker-project" />
     </Field>
     <Field label={french ? "Zone (Paris)" : "Zone (Paris)"}>
-      <select className={inputClass} value={draft.zone} disabled={busy} onChange={(event) => setDraft({ ...draft, zone: event.target.value })}>
-        {[...new Set([saved.zone, "europe-west9-a", "europe-west9-b", "europe-west9-c"])].map((zone) => <option key={zone}>{zone}</option>)}
-      </select>
+      <Select title="Zone" className={selectFieldClass} value={draft.zone} disabled={busy} onChange={(zone) => setDraft({ ...draft, zone })}
+        options={[...new Set([saved.zone, "europe-west9-a", "europe-west9-b", "europe-west9-c"])].map((zone) => ({ value: zone, label: zone }))} />
     </Field>
     <div className="flex items-center gap-2">
       <Button size="sm" disabled={busy || !dirty} onClick={() => void update({ workers: { project: draft.project.trim(), zone: draft.zone } }).then((ok) => { if (ok) { setDraft({ ...draft, project: draft.project.trim() }); cloudDrafts.delete(settings.file); } })}>{french ? "Enregistrer Cloud" : "Save Cloud settings"}</Button>

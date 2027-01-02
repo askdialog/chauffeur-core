@@ -49,7 +49,7 @@ export function Fallbacks({ primary, entries = [], catalog, change, field, most 
       ))}
       {entries.length < most && (
         <Button size="sm" variant="ghost" className="mt-1 text-accent" data-testid="add-fallback" disabled={!next}
-          onClick={() => next && set([...entries, next], line(entries.length, "select"), line(entries.length, '[data-testid="model-picker"]'))}>
+          onClick={() => next && set([...entries, next], line(entries.length, '[data-testid="model-field"]'), line(entries.length, '[data-testid="model-picker"]'))}>
           <Plus size={12} /> Add a fallback
         </Button>
       )}

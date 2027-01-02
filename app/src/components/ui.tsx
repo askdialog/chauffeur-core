@@ -373,6 +373,9 @@ export const searchFieldProps = {
  */
 export const proseFieldProps = { autoCorrect: "off", writingsuggestions: "false" } as const;
 
+/** A `Select` among the fields of a form: as wide as they are, and framed as they are. */
+export const selectFieldClass = "!h-7 w-full !max-w-none justify-between border border-line bg-bg !px-2 !text-[12.5px] !text-fg";
+
 export interface SelectOption<T extends string> {
   value: T;
   /** On the button, and in the menu unless `name` is given. */
@@ -405,6 +408,7 @@ export function Select<T extends string>({
   testId,
   width = 240,
   shown,
+  autoFocus,
 }: {
   value: T;
   options: Array<SelectOption<T>>;
@@ -417,6 +421,7 @@ export function Select<T extends string>({
   width?: number;
   /** What the button shows instead of the option picked (a mode the agent fell back to). */
   shown?: { label: string; icon?: ReactNode; hint?: string | null; tooltip?: string };
+  autoFocus?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -437,6 +442,7 @@ export function Select<T extends string>({
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={disabled}
+        autoFocus={autoFocus}
         data-testid={testId}
         onClick={() => setOpen((o) => !o)}
         onKeyDown={(event) => {
@@ -551,6 +557,12 @@ export function SelectMenu<T extends string>({
       if (option && !option.unavailable) onPick(option.value);
     } else if (event.key === "Tab") {
       onClose();
+    } else if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      // To the next one of that letter, as in the system's menus.
+      const letter = event.key.toLowerCase();
+      const from = options.map((_, i) => (highlight + 1 + i) % options.length);
+      const next = from.find((i) => (options[i].name ?? options[i].label).toLowerCase().startsWith(letter));
+      if (next !== undefined) moveTo(next);
     } else {
       return;
     }
@@ -629,10 +641,13 @@ export function SelectMenu<T extends string>({
   );
 }
 
+/** Whether another menu opened over this one: a click outside or Escape is for that one first. */
+const isCovered = (panel: HTMLElement | null) => [...document.querySelectorAll("[data-popover]")].at(-1) !== panel;
+
 /**
  * A panel anchored under (or above) an element, outside the dialog's scrolling body: a click
- * outside it or Escape closes it, before any Modal under it. Its `data-autofocus` element takes
- * the focus once it is placed.
+ * outside it or Escape closes it, before any Modal under it, after a menu opened from it. Its
+ * `data-autofocus` element takes the focus once it is placed.
  */
 export function Popover({
   anchor,
@@ -664,11 +679,11 @@ export function Popover({
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
       const target = event.target as Node;
-      if (panel.current?.contains(target) || anchor.current?.contains(target)) return;
+      if (panel.current?.contains(target) || anchor.current?.contains(target) || isCovered(panel.current)) return;
       latestClose.current();
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || isCovered(panel.current)) return;
       event.preventDefault();
       event.stopPropagation();
       latestClose.current();

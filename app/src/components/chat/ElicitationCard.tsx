@@ -4,7 +4,7 @@ import { ShieldQuestion } from "lucide-react";
 import type { ElicitationItem } from "@/lib/chat";
 import { elicitationFields, parseElicitationJson } from "@/lib/elicitation";
 import { openExternal } from "@/lib/native";
-import { Button, cx } from "../ui";
+import { Button, cx, Select, selectFieldClass } from "../ui";
 
 const inputClass = "rounded border border-line bg-panel px-2 py-1 text-fg";
 
@@ -52,15 +52,14 @@ export function ElicitationCard({ item, readOnly, respond }: {
           <span>{typeof field.title === "string" ? field.title : name}</span>
           {typeof field.description === "string" && <span className="text-[11.5px] text-faint">{field.description}</span>}
           {field.type === "boolean" || Array.isArray(field.enum) ? (
-            <select aria-label={name} className={inputClass} disabled={busy} value={Object.hasOwn(content, name) ? JSON.stringify(content[name]) : ""} onChange={(e) => {
-              const next = { ...content };
-              if (e.target.value === "") delete next[name];
-              else next[name] = JSON.parse(e.target.value);
-              setContent(next);
-            }}>
-              <option value="">Choose…</option>
-              {(field.type === "boolean" ? [true, false] : Array.isArray(field.enum) ? field.enum : []).map((value) => <option key={JSON.stringify(value)} value={JSON.stringify(value)}>{String(value)}</option>)}
-            </select>
+            <Select title={name} className={cx(selectFieldClass, "!bg-panel")} disabled={busy} value={Object.hasOwn(content, name) ? JSON.stringify(content[name]) : ""}
+              options={[{ value: "", label: "Choose…" }, ...(field.type === "boolean" ? [true, false] : Array.isArray(field.enum) ? field.enum : []).map((value) => ({ value: JSON.stringify(value), label: String(value) }))]}
+              onChange={(picked) => {
+                const next = { ...content };
+                if (picked === "") delete next[name];
+                else next[name] = JSON.parse(picked);
+                setContent(next);
+              }} />
           ) : (
             <input aria-label={name} className={inputClass} disabled={busy} type={field.type === "string" ? "text" : "number"} step={field.type === "integer" ? 1 : "any"} onChange={(e) => {
               const next = { ...content };
