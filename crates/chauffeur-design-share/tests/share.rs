@@ -563,6 +563,29 @@ async fn a_reviewer_s_page_gets_the_canvas_laid_out_and_a_refusal_of_one_message
     let screen_url = screens[0].url.as_deref().unwrap();
     assert!(screen_url.starts_with(&format!("/v1/shares/{}/render/", share.id)));
     assert!(screen_url.ends_with("/a/hover.html"));
+    let url = format!("{}{}", s.base, screen_url);
+    assert_eq!(
+        http.get(&url)
+            .header("sec-fetch-dest", "document")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let frame = http
+        .get(url)
+        .header("sec-fetch-dest", "iframe")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(frame.status(), 200);
+    assert!(
+        frame.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'self'")
+    );
     assert_eq!((screens[0].width, screens[0].height), (400, 300));
     assert!(screens[0].modified_ms.is_some());
     assert!(screens[1].url.is_none(), "a missing file");
@@ -1576,13 +1599,13 @@ async fn a_design_link_shows_its_title_screens_and_image_to_anyone_who_has_it() 
     assert_eq!(http.get(&image_url).send().await.unwrap().status(), 404);
 }
 
-/// A daemon's upload whose bytes never come, answered on the word of its headers alone.
-async fn upload_answer(server: &Server, share: &str, authorization: &str) -> String {
+/// A request whose bytes never come (`PUT /v1/…`), answered on the word of its headers alone.
+async fn answer_before_the_bytes(server: &Server, asked: &str, authorization: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let address = server.base.strip_prefix("http://").unwrap();
     let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
     let request = format!(
-        "PUT /v1/shares/{share}/files/a.html HTTP/1.1\r\nhost: x\r\n{authorization}content-length: 20000000\r\n\r\n"
+        "{asked} HTTP/1.1\r\nhost: x\r\n{authorization}content-type: application/json\r\ncontent-length: 10000\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut start = [0u8; 12];
@@ -1594,7 +1617,7 @@ async fn upload_answer(server: &Server, share: &str, authorization: &str) -> Str
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_file_is_read_only_once_its_sender_is_known() {
+async fn what_someone_sends_is_read_only_once_they_are_known() {
     let server = server().await;
     let http = reqwest::Client::new();
     let share: ShareStatus = http
@@ -1607,9 +1630,20 @@ async fn a_file_is_read_only_once_its_sender_is_known() {
         .json()
         .await
         .unwrap();
-    assert_eq!(upload_answer(&server, &share.id, "").await, "HTTP/1.1 401");
+    let upload = format!("PUT /v1/shares/{}/files/a.html", share.id);
+    for asked in [
+        &upload,
+        &format!("PUT /v1/shares/{}/preview", share.id),
+        &format!("POST /v1/shares/{}/questions", share.id),
+    ] {
+        let answer = answer_before_the_bytes(&server, asked, "").await;
+        assert_eq!(answer, "HTTP/1.1 401", "{asked}");
+    }
     let bob = "authorization: Bearer dev:bob@example.com\r\n";
-    assert_eq!(upload_answer(&server, &share.id, bob).await, "HTTP/1.1 403");
+    assert_eq!(
+        answer_before_the_bytes(&server, &upload, bob).await,
+        "HTTP/1.1 403"
+    );
 
     let too_large = http
         .put(format!(
@@ -1628,22 +1662,79 @@ async fn a_file_is_read_only_once_its_sender_is_known() {
 }
 
 #[tokio::test]
-async fn json_requests_have_a_common_size_limit() {
+async fn sign_out_closes_an_open_document_and_a_service_without_a_contact_accepts_no_reports() {
     let s = server().await;
-    let client = reqwest::Client::new();
-    for size in [128 * 1024, 128 * 1024 + 1] {
-        let mut body = r#"{"id_token":"dev:reader@example.org"}"#.as_bytes().to_vec();
-        body.resize(size, b' ');
-        let response = client
-            .post(format!("{}/v1/session", s.base))
-            .header("content-type", "application/json")
-            .body(body)
+    let http = reqwest::Client::new();
+    let share: ShareStatus = http
+        .post(format!("{}/v1/shares", s.base))
+        .header("authorization", "Bearer dev:owner@example.org")
+        .json(&serde_json::json!({"reviewers":["reader@example.org"],"document":"notes.md"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cookie = session_cookie(&s.base, "reader@example.org").await;
+    let mut page = connect(
+        &format!(
+            "{}/v1/shares/{}/reviewer",
+            s.base.replace("http://", "ws://"),
+            share.id
+        ),
+        Some(&cookie),
+    )
+    .await;
+    assert!(matches!(
+        next::<ToReviewer>(&mut page).await,
+        ToReviewer::Snapshot { .. }
+    ));
+    let report = http
+        .post(format!("{}/v1/shares/{}/report", s.base, share.id))
+        .header("cookie", &cookie)
+        .json(&serde_json::json!({"reason":"spam"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(report.status(), 404);
+    assert_eq!(
+        http.delete(format!("{}/v1/session", s.base))
+            .header("cookie", &cookie)
             .send()
             .await
-            .unwrap();
-        assert_eq!(
-            response.status(),
-            if size == 128 * 1024 { 200 } else { 413 }
-        );
+            .unwrap()
+            .status(),
+        204
+    );
+    while !matches!(
+        next::<ToReviewer>(&mut page).await,
+        ToReviewer::Refused { .. }
+    ) {}
+}
+
+#[tokio::test]
+async fn a_json_request_has_a_size_limit_lower_for_someone_unknown() {
+    let s = server().await;
+    let client = reqwest::Client::new();
+    for (sender, limit) in [
+        (None, 16 * 1024),
+        (Some("dev:reader@example.org"), 128 * 1024),
+    ] {
+        for (size, status) in [(limit, 200), (limit + 1, 413)] {
+            let mut body = r#"{"id_token":"dev:reader@example.org"}"#.as_bytes().to_vec();
+            body.resize(size, b' ');
+            let mut request = client
+                .post(format!("{}/v1/session", s.base))
+                .header("content-type", "application/json")
+                .body(body);
+            if let Some(token) = sender {
+                request = request.bearer_auth(token);
+            }
+            assert_eq!(
+                request.send().await.unwrap().status(),
+                status,
+                "{size} bytes"
+            );
+        }
     }
 }

@@ -121,7 +121,7 @@ function CommentLine({
   reply?: boolean;
   busy: boolean;
   mentionSetup?: MentionSetup;
-  onEdit: (id: string, text: string, mentions: Mention[]) => void;
+  onEdit: (id: string, text: string, mentions: Mention[]) => void | Promise<boolean | void>;
   onDelete: (id: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -158,8 +158,7 @@ function CommentLine({
             busy={busy}
             mentionSetup={mentionSetup}
             onSubmit={(text, mentions) => {
-              onEdit(comment.id, text, mentions);
-              setEditing(false);
+              void Promise.resolve(onEdit(comment.id, text, mentions)).then((ok) => { if (ok !== false) setEditing(false); });
             }}
             onCancel={() => setEditing(false)}
           />
@@ -194,13 +193,13 @@ export function ThreadView({
   stale?: boolean;
   /** Who a reply or an edit may mention: none on a design that is not shared. */
   mentionSetup?: MentionSetup;
-  onReply: (threadId: string, text: string, mentions: Mention[]) => void;
+  onReply: (threadId: string, text: string, mentions: Mention[]) => void | Promise<boolean | void>;
   /** Replies, then sends the new comments to the agent: none for a reviewer of a share. */
   onReplyAndSend?: (threadId: string, text: string, mentions: Mention[]) => void;
   /** Sends this thread alone to the agent: none for a reviewer of a share. */
   onSendThread?: (threadId: string) => void;
   onResolve: (threadId: string, resolved: boolean) => void;
-  onEdit: (id: string, text: string, mentions: Mention[]) => void;
+  onEdit: (id: string, text: string, mentions: Mention[]) => void | Promise<boolean | void>;
   onDelete: (id: string) => void;
   onClose?: () => void;
 }) {
@@ -258,8 +257,7 @@ export function ThreadView({
           busy={busy}
           mentionSetup={mentionSetup}
           onSubmit={(text, mentions) => {
-            onReply(thread.comment.id, text, mentions);
-            setReplying(false);
+            void Promise.resolve(onReply(thread.comment.id, text, mentions)).then((ok) => { if (ok !== false) setReplying(false); });
           }}
           onSend={
             onReplyAndSend &&

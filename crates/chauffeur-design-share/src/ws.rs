@@ -17,7 +17,7 @@ use chauffeur_protocol::design_share::{
     DesignParticipant, DesignViewport, FromDaemon, FromReviewer, MAX_OWNER_VIEWS, MentionPlace,
     SHARE_PROTOCOL_VERSION, ToDaemon, ToReviewer, valid_session,
 };
-use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 
 use crate::mentions::{self, Audience};
 use crate::{Identity, Service, now_ms, random_hex};
@@ -27,7 +27,38 @@ const MAX_REVIEWER_VIEWS: usize = 128;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// A design's comments, whole, fit in this; a file goes over HTTP.
-pub(crate) const MAX_MESSAGE: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_MESSAGE: usize = 17 * 1024 * 1024;
+
+fn design_message(body: &str) -> serde_json::Result<Option<FromDaemon>> {
+    use crate::workspace_ws::Bounded;
+    #[derive(serde::Deserialize)]
+    struct Kind {
+        r#type: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Comments {
+        comments: Bounded<DesignComment, 5000>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Changed {
+        changed: Bounded<String, 50000>,
+        removed: Bounded<String, 50000>,
+    }
+    match serde_json::from_str::<Kind>(body)?.r#type.as_str() {
+        "comments" => Ok(Some(FromDaemon::Comments {
+            comments: serde_json::from_str::<Comments>(body)?.comments.0,
+        })),
+        "changed" => {
+            let change: Changed = serde_json::from_str(body)?;
+            Ok(Some(FromDaemon::Changed {
+                changed: change.changed.0,
+                removed: change.removed.0,
+            }))
+        }
+        "follow" | "viewports" if body.len() <= 1024 * 1024 => serde_json::from_str(body).map(Some),
+        _ => Ok(None),
+    }
+}
 const TEXT_MAX: usize = 20_000;
 /// Characters of a markdown file's passage a comment is on, at most (the daemon's limit too).
 const QUOTE_MAX: usize = 2_000;
@@ -286,6 +317,14 @@ pub fn apply(
     }
 }
 
+pub(crate) fn comment_error(error: &anyhow::Error) -> String {
+    if error.is::<crate::store::StorageFull>() {
+        "This share is full. Your comment was not saved.".into()
+    } else {
+        "Could not save your comment. The share may have reached its comment limit.".into()
+    }
+}
+
 fn text<T: serde::Serialize>(message: &T) -> Message {
     Message::Text(
         serde_json::to_string(message)
@@ -301,10 +340,14 @@ pub async fn daemon_socket(
     service: Arc<Service>,
     share_id: String,
     mut socket: WebSocket,
-    room: Option<OwnedSemaphorePermit>,
+    room: Option<crate::Room>,
+    meter: Option<crate::meter::MeterHandle>,
 ) {
+    if let Some(meter) = &meter {
+        meter.hello_only();
+    }
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
-    drop(room);
+
     let Ok(Some(Ok(Message::Text(first)))) = hello else {
         let _ = socket
             .send(text(&ToDaemon::Refused {
@@ -337,11 +380,28 @@ pub async fn daemon_socket(
             return;
         }
     };
+    drop(first);
+    drop(room);
+    // Without a meter (a listener of its own), the place is held for the whole connection.
+    let _reservation = match &meter {
+        Some(meter) => {
+            meter.known(&service, &identity, crate::megabytes(MAX_MESSAGE));
+            None
+        }
+        None => match service
+            .account_room(&identity, crate::megabytes(MAX_MESSAGE))
+            .await
+        {
+            Ok(room) => room,
+            Err(_) => return,
+        },
+    };
+    let mut access = service.access.subscribe();
     let share = match service.store.share(&share_id) {
         Ok(Some(share)) if share.owner.email == identity.email && !share.stopped() => share,
-        Ok(Some(share)) if share.stopped() => {
+        Ok(Some(share)) if share.stopped() && share.owner.email == identity.email => {
             let _ = socket
-                .send(text(&refused("This share was stopped".into())))
+                .send(text(&refused(service.stopped_reason(&share_id))))
                 .await;
             return;
         }
@@ -360,11 +420,11 @@ pub async fn daemon_socket(
     };
 
     let id = service.next_connection();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ToDaemon>();
+    let (tx, mut rx) = mpsc::channel::<ToDaemon>(64);
     let mut follow = service.with_live(&share_id, |live| {
         live.follow.owners(&identity.author(), BTreeMap::new());
         if let Some((_, old)) = live.daemon.replace((id, tx)) {
-            let _ = old.send(ToDaemon::Refused {
+            let _ = old.try_send(ToDaemon::Refused {
                 reason: "Another connection of this daemon took the share over".into(),
             });
         }
@@ -392,6 +452,12 @@ pub async fn daemon_socket(
     ping.tick().await;
     loop {
         tokio::select! {
+            _ = crate::moderation::changed(&mut access, None) => {
+                if service.store.removed(&share_id).unwrap_or(true) {
+                    let _ = socket.send(text(&refused(service.stopped_reason(&share_id)))).await;
+                    break;
+                }
+            }
             _ = follow_changed(&mut follow, after), if following_enabled => {
                 let participants = service.with_live(&share_id, |l| l.follow.list());
                 if socket.send(text(&ToDaemon::Participants { participants })).await.is_err() { break }
@@ -399,6 +465,7 @@ pub async fn daemon_socket(
             }
             outgoing = rx.recv() => {
                 let Some(message) = outgoing else { break };
+                if rx.is_closed() && !matches!(message,ToDaemon::Refused { .. }) {break;}
                 let last = matches!(message, ToDaemon::Refused { .. });
                 if socket.send(text(&message)).await.is_err() || last {
                     break;
@@ -413,10 +480,20 @@ pub async fn daemon_socket(
                 let Some(Ok(message)) = incoming else { break };
                 if matches!(message, Message::Close(_)) { break }
                 let Message::Text(body) = message else { continue };
+                let _taken = meter.as_ref().map(|m| m.received());
                 if body.len() > MAX_MESSAGE {
                     break;
                 }
-                let Ok(message) = serde_json::from_str::<FromDaemon>(&body) else { continue };
+                let message = match design_message(&body) {
+                    Ok(Some(message)) => message,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        let reason = "The service could not accept this update. Check the comment limit.";
+                        let _ = socket.send(text(&refused(reason.into()))).await;
+                        break;
+                    }
+                };
+                drop(body);
                 match message {
                     FromDaemon::Hello { .. } => {}
                     FromDaemon::Follow => following_enabled = share.document.is_none(),
@@ -431,27 +508,21 @@ pub async fn daemon_socket(
                     }
                     FromDaemon::Comments { comments } => {
                         let Ok(Some(share)) = service.store.share(&share_id) else { continue };
+                        if share.stopped() { continue; }
                         let stored = service.store.comments(&share_id).unwrap_or_default();
                         let comments = mentions::from_daemon(comments, &stored, &service.audience(&share));
-                        if service.store.replace_comments(&share_id, &comments).is_err() {
-                            continue;
+                        if let Err(error)=service.store.replace_comments(&share_id,&comments) {
+                            let _=socket.send(text(&refused(comment_error(&error)))).await;
+                            break;
                         }
                         service.sync_mentions(&share_id);
                         let now = now_ms();
                         let _ = service.store.touch_push(&share_id, now);
-                        if let Ok(Some(share)) = service.store.share(&share_id) {
-                            // Each page's snapshot is its reader's: their render lease, the
-                            // reviewers for the owner only. Built outside the lock it takes.
-                            let pages: Vec<(Identity, mpsc::UnboundedSender<ToReviewer>)> = service
-                                .with_live(&share_id, |live| {
-                                    live.reviewers.iter().map(|r| (r.identity.clone(), r.tx.clone())).collect()
-                                });
-                            for (reader, tx) in pages {
-                                if let Ok(snapshot) = service.snapshot(&share, &reader) {
-                                    let _ = tx.send(ToReviewer::Snapshot { snapshot });
-                                }
+                        service.with_live(&share_id, |live| {
+                            for page in &live.reviewers {
+                                let _ = page.tx.send(crate::PageUpdate::Refresh);
                             }
-                        }
+                        });
                     }
                     FromDaemon::Changed { changed, removed } => {
                         let now = now_ms();
@@ -487,7 +558,7 @@ fn leave_daemon(service: &Service, share_id: &str, id: u64) -> bool {
         if live
             .daemon
             .as_ref()
-            .is_some_and(|(current, _)| *current == id)
+            .is_none_or(|(current, _)| *current == id)
         {
             live.daemon = None;
             let before = live.follow.participants.len();
@@ -524,14 +595,34 @@ pub async fn reviewer_socket(
     identity: Identity,
     mut socket: WebSocket,
 ) {
-    let Ok(Some(share)) = service.store.share(&share_id) else {
+    let _page = match service.page(&identity) {
+        Ok(page) => page,
+        Err(error) => {
+            let _ = socket
+                .send(text(&ToReviewer::Refused { reason: error.1 }))
+                .await;
+            return;
+        }
+    };
+    let Ok(share) = service.viewable(&share_id, &identity) else {
+        return;
+    };
+    let owner = share.owner.email;
+    let Ok(room) = service
+        .snapshot_room(&share_id, &owner, &identity, false)
+        .await
+    else {
+        return;
+    };
+    let mut access = service.access.subscribe();
+    let Ok(share) = service.viewable(&share_id, &identity) else {
         return;
     };
     let Ok(snapshot) = service.snapshot(&share, &identity) else {
         return;
     };
     let id = service.next_connection();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ToReviewer>();
+    let (tx, mut rx) = tokio::sync::broadcast::channel(8);
     let mut follow = service.with_live(&share_id, |live| {
         live.reviewers.push(crate::ReviewerConnection {
             id,
@@ -540,14 +631,12 @@ pub async fn reviewer_socket(
         });
         live.follow.subscribe()
     });
-    if socket
-        .send(text(&ToReviewer::Snapshot { snapshot }))
-        .await
-        .is_err()
-    {
+    let first = ToReviewer::Snapshot { snapshot };
+    if crate::send_whole(&mut socket, first).await.is_err() {
         leave_reviewer(&service, &share_id, id);
         return;
     }
+    drop(room);
     service.announce_viewers(&share_id);
     let me = identity.author();
     let session = format!("reviewer:{id}");
@@ -558,6 +647,12 @@ pub async fn reviewer_socket(
     ping.tick().await;
     loop {
         tokio::select! {
+            _ = crate::moderation::changed(&mut access, Some(&identity.email)) => {
+                if service.viewable(&share_id, &identity).is_err() {
+                    let _ = socket.send(text(&ToReviewer::Refused { reason: "Access ended. Open the link again to check your access.".into() })).await;
+                    break;
+                }
+            }
             _ = tokio::time::sleep_until(publish_after), if pending_view.is_some() => {
                 if service.viewable(&share_id, &identity).is_err() {
                     let _ = socket.send(text(&ToReviewer::Refused { reason: "This share is no longer open to you".into() })).await;
@@ -578,11 +673,17 @@ pub async fn reviewer_socket(
                 after = tokio::time::Instant::now() + VIEW_INTERVAL;
             }
             outgoing = rx.recv() => {
-                let Some(message) = outgoing else { break };
-                let last = matches!(message, ToReviewer::Refused { .. });
-                if socket.send(text(&message)).await.is_err() || last {
-                    break;
-                }
+                let Ok(update) = outgoing else { break };
+                let (sent, last) = match update {
+                    crate::PageUpdate::Message(message, last) => (socket.send(message).await, last),
+                    crate::PageUpdate::Refresh => {
+                        let Ok(_room) = service.snapshot_room(&share_id, &owner, &identity, false).await else { break };
+                        let Ok(share) = service.viewable(&share_id, &identity) else { break };
+                        let Ok(snapshot) = service.snapshot(&share, &identity) else { break };
+                        (crate::send_whole(&mut socket, ToReviewer::Snapshot { snapshot }).await, false)
+                    }
+                };
+                if sent.is_err() || last { break; }
             }
             _ = ping.tick() => {
                 if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
@@ -613,7 +714,8 @@ pub async fn reviewer_socket(
                 match apply(&comments, message, &me, &service.audience(&share), now_ms()) {
                     Ok(Change::Upsert(comment)) => {
                         let comment = *comment;
-                        if service.store.upsert_comment(&share_id, &comment).is_err() {
+                        if let Err(error)=service.store.upsert_comment(&share_id,&comment) {
+                            let _=socket.send(text(&ToReviewer::Error{reason:comment_error(&error)})).await;
                             continue;
                         }
                         service.tell_reviewers(&share_id, &ToReviewer::Comment { comment: comment.clone() });

@@ -36,12 +36,35 @@ if [[ -n "$share_image" ]]; then
   share_daemon_client=$(metadata instance/attributes/chauffeur-share-daemon-client-id)
   share_web_client=$(metadata instance/attributes/chauffeur-share-web-client-id)
   # Built by Cloud Build into this project's registry, pulled by digest.
-  [[ "$share_image" =~ ^([a-z0-9-]+-docker\.pkg\.dev)/$project_id/chauffeur/design-share@sha256:([a-f0-9]{64})$ ]] || exit 1
+  [[ "$share_image" =~ ^([a-z0-9-]+-docker\.pkg\.dev)/$project_id/chauffeur/design-share@sha256:([a-f0-9]{64})$ ]] || {
+    echo "Nothing was changed: chauffeur-share-image is '$share_image', not …-docker.pkg.dev/$project_id/chauffeur/design-share@sha256:<64 hexadecimal digits>." >&2
+    exit 1
+  }
   share_registry=${BASH_REMATCH[1]}
   share_digest=${BASH_REMATCH[2]}
+  # The one address that reaches the shares while an operator checks an image
+  # (crates/chauffeur-design-share/deploy/rollback.md); empty: everyone.
+  share_only_from=$(metadata instance/attributes/chauffeur-share-only-from 2>/dev/null || true)
+  [[ -z "$share_only_from" || "$share_only_from" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || {
+    echo "Nothing was changed: chauffeur-share-only-from is '$share_only_from', not an IPv4 address." >&2
+    exit 1
+  }
   # The members' domain (empty: none), the site the e-mails link to, and the e-mails' sender.
   share_member_domain=$(metadata instance/attributes/chauffeur-share-member-domain 2>/dev/null || true)
   [[ -z "$share_member_domain" || "$share_member_domain" =~ ^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}$ ]] || exit 1
+  share_public_client=$(metadata instance/attributes/chauffeur-share-google-public-client-id 2>/dev/null || true)
+  [[ -z "$share_public_client" || "$share_public_client" =~ ^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$ ]] || exit 1
+  share_outside_storage=$(metadata instance/attributes/chauffeur-share-outside-storage-mb 2>/dev/null || true)
+  [[ -z "$share_outside_storage" || "$share_outside_storage" =~ ^[1-9][0-9]{0,11}$ ]] || exit 1
+  share_outside_daily=$(metadata instance/attributes/chauffeur-share-outside-invitations-per-day 2>/dev/null || true)
+  [[ -z "$share_outside_daily" || "$share_outside_daily" =~ ^([0-9]|[1-4][0-9]|50)$ ]] || exit 1
+  share_contact=$(metadata instance/attributes/chauffeur-share-contact 2>/dev/null || true)
+  [[ -z "$share_contact" || "$share_contact" =~ ^[A-Za-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$ ]] || exit 1
+  share_terms=$(metadata instance/attributes/chauffeur-share-terms-url 2>/dev/null || true)
+  share_privacy=$(metadata instance/attributes/chauffeur-share-privacy-url 2>/dev/null || true)
+  for link in "$share_terms" "$share_privacy"; do
+    [[ -z "$link" || "$link" =~ ^https://[a-z0-9][a-z0-9.-]+\.[a-z]{2,}(/[A-Za-z0-9._~/-]*)?$ ]] || exit 1
+  done
   share_site_url=$(metadata instance/attributes/chauffeur-share-site-url 2>/dev/null || true)
   [[ -z "$share_site_url" || "$share_site_url" =~ ^https://[a-z0-9][a-z0-9.-]+\.[a-z]{2,}(/[A-Za-z0-9._~/-]*)?$ ]] || exit 1
   # The sessions' key, from Secret Manager: a restart signs no one out.
@@ -73,7 +96,8 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends docker.io caddy ca-certificates
+# sqlite3 is the operator's, for the shares' database.
+apt-get install -y --no-install-recommends docker.io caddy ca-certificates sqlite3
 if ! command -v gcloud >/dev/null; then
   # Official Compute Engine Debian images enable the Google package repository.
   apt-get install -y --no-install-recommends google-cloud-cli
@@ -89,32 +113,29 @@ SystemMaxUse=100M
 MaxRetentionSec=7day
 JOURNAL
 systemctl restart systemd-journald
-if [[ -z "$share_image" ]]; then
-  # A machine that is the relay's alone keeps strangers within bounds before the relay hears of them.
-  # One address has 500 connections at once and opens 50 a second, 500 at first: an office behind one
-  # address, not a flood.
-  apt-get install -y --no-install-recommends nftables
-  nft -f - <<'NFT' || echo 'The firewall refused the limits per address: the relay starts without them.' >&2
+# One address has 500 connections at once and opens 50 a second, 500 at first: an office behind one
+# address, not a flood.
+apt-get install -y --no-install-recommends nftables
+nft -f - <<'NFT' || echo 'The firewall refused the limits per address: the relay starts without them.' >&2
 table inet chauffeur_relay
 delete table inet chauffeur_relay
 table inet chauffeur_relay {
-  set open { type ipv4_addr; size 65535; flags dynamic; }
-  set opening { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 1m; }
-  chain input {
-    type filter hook input priority filter; policy accept;
-    tcp dport { 80, 443 } ct state new update @opening { ip saddr limit rate over 50/second burst 500 packets } drop
-    tcp dport { 80, 443 } ct state new add @open { ip saddr ct count over 500 } drop
-  }
+set open { type ipv4_addr; size 65535; flags dynamic; }
+set opening { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 1m; }
+chain input {
+  type filter hook input priority filter; policy accept;
+  tcp dport { 80, 443 } ct state new update @opening { ip saddr limit rate over 50/second burst 500 packets } drop
+  tcp dport { 80, 443 } ct state new add @open { ip saddr ct count over 500 } drop
+}
 }
 NFT
-  # What the kernel holds for one that sends and never reads: up to 10 MB each by default, and a
-  # connection the relay has closed would hold it for as long as its other end likes.
-  cat > /etc/sysctl.d/90-chauffeur-relay.conf <<'SYSCTL'
+# What the kernel holds for one that sends and never reads: up to 10 MB each by default, and a
+# connection the relay has closed would hold it for as long as its other end likes.
+cat > /etc/sysctl.d/90-chauffeur-relay.conf <<'SYSCTL'
 net.ipv4.tcp_rmem = 4096 87380 524288
 net.ipv4.tcp_wmem = 4096 16384 524288
 SYSCTL
-  sysctl --quiet --load /etc/sysctl.d/90-chauffeur-relay.conf
-fi
+sysctl --quiet --load /etc/sysctl.d/90-chauffeur-relay.conf
 install -d -m 0755 /opt/chauffeur-relay
 artifact_tmp=$(mktemp -d)
 relay_env=""
@@ -195,21 +216,18 @@ fi
 # Caddy's configuration is written aside and replaces the live one only once it validates: a run
 # that stops halfway leaves the sites served as they were.
 caddyfile="$artifact_tmp/Caddyfile"
-# Alone on its machine, the relay takes small requests that come at once: a stranger's connection
-# that says nothing, or a byte at a time, is closed. An open WebSocket is held to none of this. The
-# share service, beside other relays, takes whole files.
-caddy_limits=""
-if [[ -z "$share_image" ]]; then
-  caddy_limits='
+# Keep header deadlines on both hosts. Allow slow uploads on the shared host.
+body_timeout=10s
+if [[ -n "$share_image" ]]; then body_timeout=15m; fi
+caddy_limits="
     servers {
         max_header_size 16KB
         timeouts {
             read_header 10s
-            read_body 10s
+            read_body $body_timeout
             idle 1m
         }
-    }'
-fi
+    }"
 if $ip_mode; then
   # Serve ACME HTTP-01 without stopping the relay during renewals. Public IP
   # certificates require Certbot >=5.4 and Let's Encrypt's shortlived profile.
@@ -299,11 +317,17 @@ if [[ -n "$share_image" ]]; then
   # They answer 502 until the service runs.
   share_sites=$share_domain
   [[ "$share_workspace_domain" == "$share_domain" ]] || share_sites="$share_domain, $share_workspace_domain"
+  share_closed=""
+  [[ -z "$share_only_from" ]] || share_closed="
+    @others not remote_ip $share_only_from
+    handle @others {
+        respond \"Shared pages are closed for a few minutes\" 503
+    }"
   cat >> "$caddyfile" <<CADDY
 $share_sites {
     handle /slack/* {
         reverse_proxy 127.0.0.1:8091
-    }
+    }$share_closed
     handle {
         reverse_proxy 127.0.0.1:8090
     }
@@ -316,7 +340,7 @@ CADDY
 $share_redirect_domain {
     handle /slack/* {
         reverse_proxy 127.0.0.1:8091
-    }
+    }$share_closed
     handle /v1/* {
         reverse_proxy 127.0.0.1:8090
     }
@@ -355,6 +379,10 @@ if [[ -n "$share_image" ]]; then
   [[ "$share_session_key" =~ ^[a-f0-9]{64}$ ]] || exit 1
   printf 'SHARE_GOOGLE_DAEMON_CLIENT_ID=%s\nSHARE_GOOGLE_WEB_CLIENT_ID=%s\nSHARE_PUBLIC_URL=https://%s\nSHARE_WORKSPACE_PUBLIC_URL=https://%s\nSHARE_COOKIE_DOMAIN=%s\nSHARE_DOMAIN=%s\nSHARE_SITE_URL=%s\nSHARE_SESSION_KEY=%s\nSHARE_MAIL_ROLE_ARN=%s\nSHARE_MAIL_FROM=%s\nSHARE_MAIL_FROM_NAME=%s\nRUST_LOG=info\n' \
     "$share_daemon_client" "$share_web_client" "$share_domain" "$share_workspace_domain" "$share_cookie_domain" "$share_member_domain" "$share_site_url" "$share_session_key" "$share_mail_role" "$share_mail_from" "$share_mail_from_name" > /etc/chauffeur-design-share.env
+  printf 'SHARE_CONTACT=%s\nSHARE_TERMS_URL=%s\nSHARE_PRIVACY_URL=%s\n' "$share_contact" "$share_terms" "$share_privacy" >> /etc/chauffeur-design-share.env
+  if [[ -n "$share_public_client" ]]; then printf 'SHARE_GOOGLE_PUBLIC_CLIENT_ID=%s\n' "$share_public_client" >> /etc/chauffeur-design-share.env; fi
+  if [[ -n "$share_outside_storage" ]]; then printf 'SHARE_OUTSIDE_STORAGE_MB=%s\n' "$share_outside_storage" >> /etc/chauffeur-design-share.env; fi
+  if [[ -n "$share_outside_daily" ]]; then printf 'SHARE_OUTSIDE_INVITATIONS_PER_DAY=%s\n' "$share_outside_daily" >> /etc/chauffeur-design-share.env; fi
   chmod 0600 /etc/chauffeur-design-share.env
   cat > /etc/systemd/system/chauffeur-design-share.service <<SERVICE
 [Unit]
@@ -365,7 +393,7 @@ Wants=network-online.target
 
 [Service]
 ExecStartPre=-/usr/bin/docker rm -f chauffeur-design-share
-ExecStart=/usr/bin/docker run --rm --name chauffeur-design-share --log-driver none --network host --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 384m --cpus 0.5 --env-file /etc/chauffeur-design-share.env --mount type=bind,source=/var/lib/chauffeur-design-share,target=/var/lib/chauffeur-design-share $share_local
+ExecStart=/usr/bin/docker run --rm --name chauffeur-design-share --log-driver none --network host --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --ulimit nofile=65536:65536 --memory 768m --cpus 0.5 --env-file /etc/chauffeur-design-share.env --mount type=bind,source=/var/lib/chauffeur-design-share,target=/var/lib/chauffeur-design-share $share_local
 ExecStop=/usr/bin/docker stop chauffeur-design-share
 Restart=always
 RestartSec=5

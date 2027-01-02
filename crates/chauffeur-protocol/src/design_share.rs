@@ -396,6 +396,11 @@ pub enum ToReviewer {
     Snapshot {
         snapshot: ShareSnapshot,
     },
+    /// A piece of a message too long to come at once: with the last one, it reads as any other.
+    Part {
+        text: String,
+        last: bool,
+    },
     Files {
         changed: Vec<String>,
         removed: Vec<String>,

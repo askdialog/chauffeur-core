@@ -20,6 +20,12 @@ export function DesignPicker({ design, onPick }: { design: DesignOption | null; 
   const [shared, setShared] = useState<SharedDesign[] | null>(null);
   const [sharedError, setSharedError] = useState<string | null>(null);
   const canShare = useSharingOffered();
+  const identity = useApp((s) => s.identity);
+  const domain = identity?.team_domain;
+  useEffect(() => {
+    setShared(null);
+    setSharedError(null);
+  }, [identity?.email]);
 
   useEffect(() => {
     if (open) void Promise.all(Object.keys(workspaces).map((workspace) => loadChats(workspace)));
@@ -31,11 +37,11 @@ export function DesignPicker({ design, onPick }: { design: DesignOption | null; 
     client
       .call("design.shared", {})
       .then((result) => live && setShared(result.designs))
-      .catch((e) => live && setSharedError(`Could not read your colleagues' designs: ${errorMessage(e)}`));
+      .catch((e) => live && setSharedError(`Could not load shared designs. ${errorMessage(e)}`));
     return () => {
       live = false;
     };
-  }, [open, canShare, shared, sharedError]);
+  }, [open, canShare, shared, sharedError, identity?.email]);
   const options = designOptions(designsOf(Object.values(chats), Object.values(workspaces)), shared ?? []);
   const pick = (option: DesignOption) => {
     onPick(option);
@@ -74,12 +80,12 @@ export function DesignPicker({ design, onPick }: { design: DesignOption | null; 
                 <div className="px-2.5 py-1 text-[12px] text-danger">{sharedError}</div>
               ) : !shared ? (
                 <div className="flex items-center gap-1.5 px-2.5 py-1 text-[12px] text-faint">
-                  <Loader2 size={11} className="animate-spin" /> Colleagues' designs…
+                  <Loader2 size={11} className="animate-spin" /> Shared designs…
                 </div>
               ) : (
                 <>
                   <DesignSection label="Shared with you" options={options.named} empty="Nobody shared a design with you." onPick={pick} />
-                  <DesignSection label="Team" options={options.team} empty="No design open to the team." onPick={pick} />
+                  {domain && <DesignSection label={`Shared with ${domain}`} options={options.team} empty="No designs shared with this domain." onPick={pick} />}
                 </>
               )}
             </div>

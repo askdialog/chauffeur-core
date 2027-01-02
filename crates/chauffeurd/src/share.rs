@@ -43,7 +43,6 @@ const SCAN_EVERY: Duration = Duration::from_secs(2);
 /// Scans for which what left the design stays on the share while the rest cannot be sent: a screen under
 /// a new name is not missing meanwhile, and a file that never goes through holds nothing back for good.
 const HELD_AT_MOST: u8 = 5;
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// How long before the service is asked again for a stop it did not take, doubled each time up to
 /// the longest wait.
 const FIRST_STOP_WAIT: Duration = Duration::from_secs(1);
@@ -495,6 +494,10 @@ impl Shares {
         let linked = row
             .as_ref()
             .is_some_and(|r| r.stopped_at.is_none() && r.linked);
+        let stopped = row
+            .as_ref()
+            .filter(|r| r.stopped_at.is_some())
+            .map(|r| r.share_id.clone());
         let share = link.and_then(|l| l.status.clone()).or_else(|| {
             // Before the service answered (or while it is away): what the daemon knows.
             row.filter(|r| r.stopped_at.is_none()).map(|r| ShareStatus {
@@ -522,7 +525,7 @@ impl Shares {
             share,
             connection: link
                 .map(|l| l.connection.clone())
-                .unwrap_or(ShareConnection::Off),
+                .unwrap_or_else(|| crate::share::stop_status(&self.d().store, stopped.as_deref())),
             past_reviewers: self.past_reviewers(),
             comments_rev: link.map(|l| l.comments_rev).unwrap_or(0),
             last_reviewer_comment: link.and_then(|l| l.last_comment.clone()),
@@ -1282,8 +1285,6 @@ impl Shares {
         let mut backoff = Duration::from_secs(1);
         let mut listing: Option<Listing> = None;
         loop {
-            self.update_link(&row.chat_id, |l| l.connection = ShareConnection::Connecting);
-            self.publish(&workspace_id, &row.chat_id);
             let outcome = tokio::select! {
                 outcome = self.session(&row, &workspace_id, &mut listing) => outcome,
                 _ = stop.notified() => return,
@@ -1301,8 +1302,13 @@ impl Shares {
                     },
                 );
             }
+            let refused = matches!(&outcome, Ok(Ended::Refused(_)));
+            if refused {
+                backoff = backoff.max(Duration::from_secs(15));
+            }
             match outcome {
-                Ok(Ended::Stopped) => {
+                Ok(Ended::Stopped(reason)) => {
+                    crate::share::remember_stop(&self.d().store, &row.share_id, &reason);
                     // The service says the share is gone: nothing to reconnect to.
                     self.links.lock().unwrap().remove(&row.chat_id);
                     let _ = self.d().store.share_stopped(&row.share_id);
@@ -1314,7 +1320,7 @@ impl Shares {
                     self.publish(&workspace_id, &row.chat_id);
                     backoff = Duration::from_secs(1);
                 }
-                Err(message) => {
+                Err(message) | Ok(Ended::Refused(message)) => {
                     tracing::warn!(%message, chat = row.chat_id, "the share link failed");
                     self.update_link(&row.chat_id, |l| {
                         l.connection = ShareConnection::Failed { message };
@@ -1326,7 +1332,7 @@ impl Shares {
                 _ = tokio::time::sleep(backoff) => {}
                 _ = stop.notified() => return,
             }
-            backoff = (backoff * 2).min(MAX_BACKOFF);
+            backoff = share_retry(backoff, refused);
         }
     }
 
@@ -1399,9 +1405,9 @@ impl Shares {
                     Ok(ToDaemon::Refused { reason })
                         if reason.contains("stopped") || reason.contains("no such share") =>
                     {
-                        return Ok(Ended::Stopped);
+                        return Ok(Ended::Stopped(reason));
                     }
-                    Ok(ToDaemon::Refused { reason }) => return Err(reason),
+                    Ok(ToDaemon::Refused { reason }) => return Ok(Ended::Refused(reason)),
                     _ => {}
                 },
                 Some(Ok(_)) => {}
@@ -1414,7 +1420,6 @@ impl Shares {
                 .map_err(|e| e.to_string())?;
         }
         self.update_link(&row.chat_id, |l| {
-            l.connection = ShareConnection::Online;
             l.status = Some(welcome);
         });
         self.publish(workspace_id, &row.chat_id);
@@ -1431,6 +1436,7 @@ impl Shares {
         let mut expires = tokio::time::Instant::now();
         // The whole design on the first connection, what changed since on the next ones.
         let mut comments_seen: Option<u64> = None;
+        let mut starting = true;
         // For how many scans what left the design was held, the rest not being there yet.
         let mut held = 0;
         // The linked files the last look found: a reviewer's comment on one is kept on its path.
@@ -1501,20 +1507,27 @@ impl Shares {
                             }
                         };
                         let mut response = self.put_file(&files, path, &bytes, &mut token).await?;
-                        if response.status() == reqwest::StatusCode::INSUFFICIENT_STORAGE && !left {
+                        if response.status() == reqwest::StatusCode::INSUFFICIENT_STORAGE && !left && !removed.is_empty() {
                             left = true;
                             stay = self.take_out(&files, &removed, &mut token).await;
                             response = self.put_file(&files, path, &bytes, &mut token).await?;
                         }
                         let status = response.status();
                         if status == reqwest::StatusCode::GONE {
-                            return Ok(Ended::Stopped);
+                            let reason=response.json::<serde_json::Value>().await.ok()
+                                .and_then(|v|v.get("error")?.as_str().map(str::to_owned)).unwrap_or_default();
+                            return Ok(Ended::Stopped(reason));
                         }
                         if status == reqwest::StatusCode::UNAUTHORIZED {
                             return Err(refusal(response.error_for_status().expect_err("a 401 is an error")));
                         }
-                        if status == reqwest::StatusCode::INSUFFICIENT_STORAGE {
-                            return Err(accepted(response).await.expect_err("a 507 is a refusal"));
+                        if upload_refused(status) {
+                            let sent = listing.get_or_insert_with(Listing::new);
+                            for name in uploaded {
+                                if let Some(value) = now.get(&name) { sent.insert(name, *value); }
+                            }
+                            if left { sent.retain(|name, _| stay.contains(name) || !removed.contains(name)); }
+                            return Ok(Ended::Refused(accepted(response).await.expect_err("a rejected upload")));
                         }
                         if !status.is_success() {
                             tracing::warn!(path, %status, "the share service refused a file");
@@ -1529,10 +1542,12 @@ impl Shares {
                     if !left {
                         let wait = !all_sent && held < HELD_AT_MOST;
                         held = if wait { held + 1 } else { 0 };
-                        stay = match wait {
-                            true => removed.clone(),
-                            false => self.take_out(&files, &removed, &mut token).await,
-                        };
+                        stay = if wait { removed.clone() } else { self.take_out(&files, &removed, &mut token).await };
+                    }
+                    if starting {
+                        starting = false;
+                        self.update_link(&row.chat_id,|l| l.connection = ShareConnection::Online);
+                        self.publish(workspace_id, &row.chat_id);
                     }
                     // Looked at again with the next scan.
                     for path in &stay {
@@ -1657,9 +1672,9 @@ impl Shares {
                         }
                         ToDaemon::Refused { reason } => {
                             if reason.contains("stopped") {
-                                return Ok(Ended::Stopped);
+                                return Ok(Ended::Stopped(reason));
                             }
-                            return Err(reason);
+                            return Ok(Ended::Refused(reason));
                         }
                     }
                 }
@@ -1736,12 +1751,47 @@ fn share_id_of(url: &str) -> Option<String> {
     (id.len() >= 8 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_lowercase())
 }
 
+// Existing services give the same refusal for a normal stop. Only an operator's removal
+// leaves a message, tied to this link so that a later share starts with a clean slate.
+pub(crate) fn remember_stop(store: &crate::store::Store, id: &str, reason: &str) {
+    if let Some(reason) = reason.strip_prefix("share_stopped: ") {
+        let _ = store.kv_set(&format!("share_stop:{id}"), reason);
+    }
+}
+
+pub(crate) fn stop_status(store: &crate::store::Store, id: Option<&str>) -> ShareConnection {
+    match id.and_then(|id| store.kv_get(&format!("share_stop:{id}")).ok().flatten()) {
+        Some(message) => ShareConnection::Failed { message },
+        None => ShareConnection::Off,
+    }
+}
+
+fn upload_refused(status: reqwest::StatusCode) -> bool {
+    use reqwest::StatusCode;
+    matches!(
+        status,
+        StatusCode::INSUFFICIENT_STORAGE
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::PAYLOAD_TOO_LARGE
+    )
+}
+
+pub(crate) fn share_retry(wait: Duration, refused: bool) -> Duration {
+    if refused {
+        (wait * 2).clamp(Duration::from_secs(30), Duration::from_secs(15 * 60))
+    } else {
+        (wait * 2).min(Duration::from_secs(60))
+    }
+}
+
 /// How a session ended.
-enum Ended {
+pub(crate) enum Ended {
+    /// An owner request was refused. Retry with a longer delay.
+    Refused(String),
     /// The connection dropped: connect again.
     Closed,
     /// The service says the share is gone.
-    Stopped,
+    Stopped(String),
 }
 
 /// The service's answer when it took the request; else its refusal in a sentence, in the
@@ -1946,6 +1996,55 @@ fn unsent(now: &mut Listing, before: Option<&Listing>, path: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_limits_use_the_refusal_delay() {
+        use reqwest::StatusCode;
+        for code in [
+            StatusCode::INSUFFICIENT_STORAGE,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ] {
+            assert!(upload_refused(code));
+        }
+        assert!(!upload_refused(StatusCode::NO_CONTENT));
+    }
+
+    #[test]
+    fn repeated_share_refusals_back_off_past_a_minute() {
+        assert_eq!(
+            share_retry(Duration::from_secs(1), true),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            share_retry(Duration::from_secs(60), false),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            share_retry(Duration::from_secs(60), true),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            share_retry(Duration::from_secs(900), true),
+            Duration::from_secs(900)
+        );
+    }
+
+    #[test]
+    fn only_a_service_removal_leaves_a_message_on_the_stopped_link() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let notice = "The service stopped this share — contact help@example.org.";
+        remember_stop(&store, "one", &format!("share_stopped: {notice}"));
+        remember_stop(&store, "two", "This share was stopped");
+        assert!(
+            matches!(stop_status(&store,Some("one")),ShareConnection::Failed{message} if message==notice)
+        );
+        assert!(matches!(
+            stop_status(&store, Some("two")),
+            ShareConnection::Off
+        ));
+        assert!(matches!(stop_status(&store, None), ShareConnection::Off));
+    }
 
     #[test]
     fn a_share_link_names_its_share() {

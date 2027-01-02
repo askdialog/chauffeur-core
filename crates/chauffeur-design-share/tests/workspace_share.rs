@@ -844,3 +844,54 @@ async fn a_guest_deletes_their_suggestion_and_comments_on_a_passage_that_everyon
     };
     assert!(comments.is_empty());
 }
+
+#[tokio::test]
+async fn removal_closes_a_live_workspace_for_its_guest_and_informs_the_owner_only_of_the_stop() {
+    let s = server().await;
+    let share:WorkspaceShareStatus=reqwest::Client::new().post(format!("{}/v1/workspace-shares",s.base)).header("authorization","Bearer dev:owner@example.org").json(&serde_json::json!({"title":"Demo","guests":[{"email":"reader@example.org","role":"viewer"}]})).send().await.unwrap().json().await.unwrap();
+    let base = format!(
+        "{}/v1/workspace-shares/{}",
+        s.base.replace("http://", "ws://"),
+        share.id
+    );
+    let mut daemon = connect(&format!("{base}/daemon"), None).await;
+    daemon
+        .send(say(&FromWorkspaceDaemon::Hello {
+            id_token: "dev:owner@example.org".into(),
+            version: WORKSPACE_SHARE_PROTOCOL_VERSION,
+            revision: WORKSPACE_SHARE_PROTOCOL_REVISION,
+        }))
+        .await
+        .unwrap();
+    until(&mut daemon, |m: &ToWorkspaceDaemon| {
+        matches!(m, ToWorkspaceDaemon::Welcome { .. })
+    })
+    .await;
+    let cookie = session_cookie(&s.base, "reader@example.org").await;
+    let mut page = connect(&format!("{base}/guest"), Some(&cookie)).await;
+    until(&mut page, |m: &ToGuest| {
+        matches!(m, ToGuest::Snapshot { .. })
+    })
+    .await;
+    assert!(
+        std::process::Command::new(env!("CARGO_BIN_EXE_chauffeur-design-share"))
+            .arg("--data")
+            .arg(s._dir.path())
+            .args(["remove", &share.id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    until(&mut page, |m: &ToGuest| {
+        matches!(m, ToGuest::Refused { .. })
+    })
+    .await;
+    let result = until(&mut daemon, |m: &ToWorkspaceDaemon| {
+        matches!(m, ToWorkspaceDaemon::Refused { .. })
+    })
+    .await;
+    assert!(
+        matches!(result,ToWorkspaceDaemon::Refused{reason} if reason=="share_stopped: The service stopped this share — contact the share service operator.")
+    );
+}

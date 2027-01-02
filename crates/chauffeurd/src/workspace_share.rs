@@ -27,7 +27,8 @@ use chauffeur_protocol::model::{ChatInfo, ChatKind, SendMode};
 use chauffeur_protocol::workspace_share::{
     FromWorkspaceDaemon, NewShareComment, ShareComment, SharedChat, SharedNote, Suggestion,
     SuggestionState, ToWorkspaceDaemon, WORKSPACE_SHARE_PROTOCOL_REVISION,
-    WORKSPACE_SHARE_PROTOCOL_VERSION, WorkspaceShareParams, WorkspaceShareStatus,
+    WORKSPACE_SHARE_PROTOCOL_VERSION, WorkspaceShareParams, WorkspaceShareStatus, note_weight,
+    notes_refusal,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::Notify;
@@ -36,11 +37,10 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::error_reports::mask;
 use crate::paths::{DESIGNS_DIR, NOTES_DIR};
-use crate::share::{Listing, accepted, held_back, modified_ms, refusal};
+use crate::share::{Ended, Listing, accepted, held_back, modified_ms, refusal};
 use crate::store::WorkspaceShareRow;
 use crate::{Daemon, Error, Result};
 
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often the notes folder is looked at for changes.
 const NOTES_EVERY: Duration = Duration::from_secs(3);
@@ -132,14 +132,6 @@ struct Link {
 struct Shareable {
     id: String,
     title: String,
-}
-
-/// How a session ended.
-enum Ended {
-    /// The connection dropped: connect again.
-    Closed,
-    /// The service says the share is gone.
-    Stopped,
 }
 
 impl WorkspaceShares {
@@ -362,6 +354,10 @@ impl WorkspaceShares {
         let link = links.get(workspace_id).filter(|_| configured);
         let row = (d.store.workspace_share(workspace_id).ok().flatten()).filter(|_| configured);
         let chat_ids = row.as_ref().and_then(|r| r.chat_ids.clone());
+        let stopped = row
+            .as_ref()
+            .filter(|r| r.stopped_at.is_some())
+            .map(|r| r.share_id.clone());
         let share = link.and_then(|l| l.status.clone()).or_else(|| {
             // Before the service answered (or while it is away): what the daemon knows.
             row.filter(|r| r.stopped_at.is_none())
@@ -381,6 +377,7 @@ impl WorkspaceShares {
                     last_push_at: None,
                     stopped: false,
                     notice: None,
+                    notes_max: None,
                 })
         });
         WorkspaceShareState {
@@ -391,7 +388,7 @@ impl WorkspaceShares {
             share,
             connection: link
                 .map(|l| l.connection.clone())
-                .unwrap_or(ShareConnection::Off),
+                .unwrap_or_else(|| crate::share::stop_status(&self.d().store, stopped.as_deref())),
             past_reviewers: d.shares.past_reviewers(),
         }
     }
@@ -967,24 +964,31 @@ impl WorkspaceShares {
         let workspace_id = row.workspace_id.clone();
         let mut backoff = Duration::from_secs(1);
         loop {
-            self.update_link(&workspace_id, |l| {
-                l.connection = ShareConnection::Connecting
-            });
-            self.publish(&workspace_id);
             let outcome = tokio::select! {
                 outcome = self.session(&row, &suggestions_changed, &chats_changed) => outcome,
                 _ = stop.notified() => return,
             };
+            let refused = matches!(&outcome, Ok(Ended::Refused(_)));
+            if refused {
+                backoff = backoff.max(Duration::from_secs(15));
+            }
             match outcome {
-                Ok(Ended::Stopped) => {
+                Ok(Ended::Stopped(reason)) => {
+                    crate::share::remember_stop(&self.d().store, &row.share_id, &reason);
                     // The service says the share is gone: nothing to reconnect to.
                     self.links.lock().unwrap().remove(&workspace_id);
                     let _ = self.d().store.share_stopped(&row.share_id);
                     self.publish(&workspace_id);
                     return;
                 }
-                Ok(Ended::Closed) => backoff = Duration::from_secs(1),
-                Err(message) => {
+                Ok(Ended::Closed) => {
+                    self.update_link(&workspace_id, |l| {
+                        l.connection = ShareConnection::Connecting
+                    });
+                    self.publish(&workspace_id);
+                    backoff = Duration::from_secs(1);
+                }
+                Err(message) | Ok(Ended::Refused(message)) => {
                     tracing::warn!(%message, workspace = workspace_id, "the workspace share link failed");
                     self.update_link(&workspace_id, |l| {
                         l.connection = ShareConnection::Failed { message };
@@ -996,7 +1000,7 @@ impl WorkspaceShares {
                 _ = tokio::time::sleep(backoff) => {}
                 _ = stop.notified() => return,
             }
-            backoff = (backoff * 2).min(MAX_BACKOFF);
+            backoff = crate::share::share_retry(backoff, refused);
         }
     }
 
@@ -1039,9 +1043,11 @@ impl WorkspaceShares {
                         Ok(ToWorkspaceDaemon::Refused { reason })
                             if reason.contains("stopped") || reason.contains("no such share") =>
                         {
-                            return Ok(Ended::Stopped);
+                            return Ok(Ended::Stopped(reason));
                         }
-                        Ok(ToWorkspaceDaemon::Refused { reason }) => return Err(reason),
+                        Ok(ToWorkspaceDaemon::Refused { reason }) => {
+                            return Ok(Ended::Refused(reason));
+                        }
                         _ => {}
                     }
                 }
@@ -1051,8 +1057,8 @@ impl WorkspaceShares {
         };
         self.receive(workspace_id, &theirs);
         self.receive_comments(workspace_id, comments);
+        let notes_max = welcome.notes_max;
         self.update_link(workspace_id, |l| {
-            l.connection = ShareConnection::Online;
             l.status = Some(welcome);
         });
         self.publish(workspace_id);
@@ -1076,8 +1082,8 @@ impl WorkspaceShares {
             .row(workspace_id)
             .map(|w| Path::new(&w.path).join(NOTES_DIR))
             .map_err(|e| e.to_string())?;
-        let mut listing = Listing::new();
-        if let Some(notes) = notes_changed(&notes_dir, &mut listing) {
+        let mut listing = None;
+        if let Some(notes) = self.notes_to_send(workspace_id, &notes_dir, notes_max, &mut listing) {
             sink.send(say(&notes)).await.map_err(closed)?;
         }
         sink.send(say(&FromWorkspaceDaemon::Suggestions {
@@ -1086,6 +1092,8 @@ impl WorkspaceShares {
         .await
         .map_err(closed)?;
 
+        self.update_link(workspace_id, |l| l.connection = ShareConnection::Online);
+        self.publish(workspace_id);
         let mut notes_tick = tokio::time::interval(NOTES_EVERY);
         notes_tick.tick().await;
         let mut writing = Writing::default();
@@ -1154,7 +1162,7 @@ impl WorkspaceShares {
                     }
                 }
                 _ = notes_tick.tick() => {
-                    if let Some(notes) = notes_changed(&notes_dir, &mut listing) {
+                    if let Some(notes) = self.notes_to_send(workspace_id, &notes_dir, notes_max, &mut listing) {
                         sink.send(say(&notes)).await.map_err(closed)?;
                     }
                 }
@@ -1210,14 +1218,49 @@ impl WorkspaceShares {
                         }
                         ToWorkspaceDaemon::Refused { reason } => {
                             if reason.contains("stopped") {
-                                return Ok(Ended::Stopped);
+                                return Ok(Ended::Stopped(reason));
                             }
-                            return Err(reason);
+                            return Ok(Ended::Refused(reason));
                         }
                     }
                 }
             }
         }
+    }
+
+    /// The notes written or removed since `listing`. None while all of them, or their names, weigh
+    /// more than an outside share holds (`most`): guests keep those they have, and the owner reads
+    /// why in the share's state.
+    fn notes_to_send(
+        &self,
+        workspace_id: &str,
+        dir: &Path,
+        most: Option<u64>,
+        listing: &mut Option<Listing>,
+    ) -> Option<FromWorkspaceDaemon> {
+        let now = scan_notes(dir);
+        let refused = most.and_then(|most| {
+            let weight = now.keys().map(|path| {
+                let size = std::fs::metadata(dir.join(path)).map_or(0, |m| m.len());
+                note_weight(path, size)
+            });
+            let names = now.keys().map(|path| path.len() as u64);
+            notes_refusal(weight.sum(), names.sum(), most)
+        });
+        let mut told = true;
+        self.update_link(workspace_id, |l| {
+            if let Some(status) = &mut l.status {
+                told = status.notice == refused;
+                status.notice = refused.clone();
+            }
+        });
+        if !told {
+            self.publish(workspace_id);
+        }
+        if refused.is_some() {
+            return None;
+        }
+        notes_changed(dir, now, listing)
     }
 
     /// Sends the chats guests see when they changed since `chats`, and the history of each one
@@ -1602,20 +1645,25 @@ fn cut(text: String, max: usize) -> String {
     )
 }
 
-/// The notes written or removed since `listing`, which it updates; none when nothing changed.
-fn notes_changed(dir: &Path, listing: &mut Listing) -> Option<FromWorkspaceDaemon> {
-    let now = scan_notes(dir);
-    let (changed, removed) = crate::share::diff(Some(listing), &now);
-    *listing = now;
-    if changed.is_empty() && removed.is_empty() {
+/// The notes written or removed between `listing`, none at first, and `now`, which takes its place;
+/// none when nothing changed. The first are said even without a note: the service then drops those
+/// it kept.
+fn notes_changed(
+    dir: &Path,
+    now: Listing,
+    listing: &mut Option<Listing>,
+) -> Option<FromWorkspaceDaemon> {
+    let (changed, removed) = crate::share::diff(listing.as_ref(), &now);
+    if listing.is_some() && changed.is_empty() && removed.is_empty() {
         return None;
     }
+    let now = listing.insert(now);
     let changed = changed
         .into_iter()
         .filter_map(|path| {
             let text = std::fs::read_to_string(dir.join(&path)).ok()?;
             Some(SharedNote {
-                modified_ms: listing.get(&path).copied().unwrap_or(0),
+                modified_ms: now.get(&path).copied().unwrap_or(0),
                 path,
                 text: mask(&text),
             })
@@ -2070,17 +2118,18 @@ mod tests {
             scan_notes(d).keys().collect::<Vec<_>>(),
             ["adr.md", "plans/split.MD"]
         );
-        let mut listing = Listing::new();
-        let Some(FromWorkspaceDaemon::Notes { changed, removed }) = notes_changed(d, &mut listing)
-        else {
+        let none = notes_changed(&d.join("plans/none"), Listing::new(), &mut None);
+        assert!(none.is_some(), "the service then drops those it kept");
+        let mut listing = None;
+        let mut sent = || notes_changed(d, scan_notes(d), &mut listing);
+        let Some(FromWorkspaceDaemon::Notes { changed, removed }) = sent() else {
             panic!("the first scan sends every note")
         };
         assert_eq!(changed.len(), 2);
         assert!(removed.is_empty());
-        assert!(notes_changed(d, &mut listing).is_none(), "nothing changed");
+        assert!(sent().is_none(), "nothing changed");
         std::fs::remove_file(d.join("adr.md")).unwrap();
-        let Some(FromWorkspaceDaemon::Notes { changed, removed }) = notes_changed(d, &mut listing)
-        else {
+        let Some(FromWorkspaceDaemon::Notes { changed, removed }) = sent() else {
             panic!()
         };
         assert!(changed.is_empty());

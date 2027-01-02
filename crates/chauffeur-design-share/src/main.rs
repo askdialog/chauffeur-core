@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
+use axum::serve::Listener;
 use chauffeur_design_share::mail::Mailer;
+use chauffeur_design_share::meter::{MeterHandle, MeteredListener};
 use chauffeur_design_share::ses::Ses;
 use chauffeur_design_share::{Auth, Config, Service, data_paths, google, store::Store};
 use clap::Parser;
@@ -30,7 +32,14 @@ struct Args {
     web: Option<PathBuf>,
     /// Where reviewers open design shares, as the links are written (`https://design.example.com`).
     #[arg(long, env = "SHARE_PUBLIC_URL")]
-    public_url: String,
+    public_url: Option<String>,
+    #[command(flatten)]
+    policies: chauffeur_design_share::Policies,
+    /// Another desktop edition's OAuth client on this service.
+    #[arg(long, env = "SHARE_GOOGLE_PUBLIC_CLIENT_ID")]
+    google_public_client_id: Option<String>,
+    #[command(subcommand)]
+    command: Option<chauffeur_design_share::store::Command>,
     /// Where guests open workspace shares, as the links are written (`https://share.example.com`);
     /// none: the public URL.
     #[arg(long, env = "SHARE_WORKSPACE_PUBLIC_URL")]
@@ -81,7 +90,22 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    let args = Args::parse();
+    let mut args = Args::parse();
+    if let Some(command) = args.command {
+        let (db, files) = data_paths(&args.data);
+        anyhow::ensure!(db.is_file(), "No share database in {}", args.data.display());
+        return Store::open(&db)?.moderate(&files, command);
+    }
+    let public_url = args
+        .public_url
+        .context("Pass --public-url or SHARE_PUBLIC_URL")?;
+    args.policies.validate()?;
+    if args.policies.contact.is_some()
+        && (args.mail_from.as_deref().unwrap_or("").is_empty()
+            || args.mail_role_arn.as_deref().unwrap_or("").is_empty())
+    {
+        bail!("Set --mail-from and --mail-role-arn to receive reports");
+    }
     let auth = match (
         &args.google_daemon_client_id,
         &args.google_web_client_id,
@@ -92,7 +116,9 @@ async fn main() -> anyhow::Result<()> {
         }
         (_, _, true) => Auth::InsecureDev,
         (Some(daemon), Some(web), false) => {
-            Auth::Google(google::Verifier::new(vec![daemon.clone(), web.clone()]))
+            let clients =
+                desktop_and_web_clients(daemon, web, args.google_public_client_id.as_deref());
+            Auth::Google(google::Verifier::new(clients))
         }
         _ => bail!(
             "Pass --google-daemon-client-id and --google-web-client-id (or SHARE_GOOGLE_DAEMON_CLIENT_ID and SHARE_GOOGLE_WEB_CLIENT_ID), or --insecure-dev on loopback"
@@ -127,12 +153,12 @@ async fn main() -> anyhow::Result<()> {
                 .context("--session-key is 64 hex digits (openssl rand -hex 32)")?,
         ),
     };
-    let service = Service::new(
+    let service = Service::with_policies(
         store,
         files,
         auth,
         Config {
-            public_url: args.public_url.trim_end_matches('/').to_string(),
+            public_url: public_url.trim_end_matches('/').to_string(),
             workspace_url: args
                 .workspace_public_url
                 .map(|url| url.trim().trim_end_matches('/').to_string())
@@ -157,12 +183,48 @@ async fn main() -> anyhow::Result<()> {
                 _ => Mailer::Off,
             },
         },
+        args.policies,
     );
-    let listener = tokio::net::TcpListener::bind(args.listen)
-        .await
+    let listener = MeteredListener::bind(args.listen)
         .with_context(|| format!("listening on {}", args.listen))?;
     tracing::info!(address = %listener.local_addr()?, data = %args.data.display(), "design share service listening");
     service.watch_digests();
-    axum::serve(listener, service.router()).await?;
+    axum::serve(
+        listener,
+        service
+            .router()
+            .into_make_service_with_connect_info::<MeterHandle>(),
+    )
+    .await?;
     Ok(())
+}
+
+fn desktop_and_web_clients(desktop: &str, web: &str, public: Option<&str>) -> Vec<String> {
+    let mut clients = vec![desktop.to_string(), web.to_string()];
+    if let Some(client) = public.map(str::trim).filter(|s| !s.is_empty()) {
+        clients.push(client.to_string());
+    }
+    clients
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn both_desktop_clients_are_accepted_alongside_the_page() {
+        assert_eq!(
+            desktop_and_web_clients("desktop", "web", None),
+            ["desktop", "web"]
+        );
+        assert_eq!(
+            desktop_and_web_clients("desktop", "web", Some("public")),
+            ["desktop", "web", "public"]
+        );
+        for (flag, value) in [
+            ("--outside-storage-mb", "0"),
+            ("--outside-invitations-per-day", "51"),
+        ] {
+            assert!(Args::try_parse_from(["service", flag, value]).is_err());
+        }
+    }
 }

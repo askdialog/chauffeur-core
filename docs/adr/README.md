@@ -251,7 +251,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [What an agent did not get goes with the next message, or on "Try again", never by itself](messages-an-agent-did-not-get.md) | 2026-12-28 | accepted |
 | [A conversation opens at its end on the phone](mobile-conversation-tail.md) | 2026-12-28 | accepted |
 | [Open the main chat on the phone](mobile-main-chat.md) | 2026-12-28 | accepted |
-| [The phone is for everyone](phone-for-everyone.md) | 2026-12-28 | accepted |
+| [The phone is for everyone](phone-for-everyone.md) | 2026-12-28 | superseded in part by [shared-service-allowance](shared-service-allowance.md) |
 | [Each weekly review proposal gets an answer in the Inbox](review-proposals-in-the-inbox.md) | 2026-12-28 | accepted |
 | [A Run button takes the place of the Processes tab](run-button-replaces-processes.md) | 2026-12-28 | accepted; a setup that fails in a folder an agent opened for itself is told to that agent, not in the Inbox, by [an-agents-folder-is-its-own-to-set-up](an-agents-folder-is-its-own-to-set-up.md) |
 | [Search by meaning is turned on in one click](search-by-meaning-in-one-click.md) | 2026-12-28 | accepted |
@@ -264,7 +264,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [What is imported from someone else brings no instructions for the agent](an-imported-design-brings-no-instructions.md) | 2026-12-30 | accepted |
 | [An update of the Mac app is installed only when the same team signed it](an-update-is-signed-by-the-same-team.md) | 2026-12-30 | accepted |
 | [The phones' pairing page opens from the Chauffeur app only](pairing-page-opens-from-the-app.md) | 2026-12-30 | accepted |
-| [Without a share service, sharing leaves no trace](sharing-hidden-without-a-service.md) | 2026-12-30 | accepted |
+| [Without a share service, sharing leaves no trace](sharing-hidden-without-a-service.md) | 2026-12-30 | superseded in part by [shared-service-allowance](shared-service-allowance.md) |
 | [A question stays open through a restart, and its answer starts the agent again](a-question-outlives-its-agent.md) | 2026-12-31 | accepted; its form is Justin's to confirm |
 | [A Slack sign-in comes back to the computer that asked for it](a-slack-sign-in-comes-back-to-its-computer.md) | 2026-12-31 | accepted |
 | [What an agent asks of Chauffeur stays within its own rights, its messages included](agents-write-within-their-own-rights.md) | 2026-12-31 | accepted |
@@ -276,6 +276,8 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Dictation runs on this computer, with Parakeet](dictation-on-this-computer.md) | 2027-01-01 | accepted |
 | [Show the words while the user is dictating](dictation-preview.md) | 2027-01-01 | accepted |
 | [Dictation is offered where one writes, and from the first launch](dictation-where-one-writes.md) | 2027-01-01 | accepted |
+| [Private reports and local control of shared links](share-moderation.md) | 2027-01-01 | accepted |
+| [A shared service with a storage allowance for outside accounts](shared-service-allowance.md) | 2027-01-01 | accepted |
 | [The phone is quiet while the Mac is used](the-phone-is-quiet-while-the-mac-is-used.md) | 2027-01-01 | accepted |
 | [Connect a tool once for every agent](one-connection-per-tool.md) | 2027-01-02 | accepted, supersedes [Add connectors from the composer](add-connectors-from-the-composer.md) |
 | [A publication appears in chat without waking the agent](release-publication-in-chat.md) | 2027-01-02 | accepted, complements [Agents told of releases](agents-told-of-releases.md) |

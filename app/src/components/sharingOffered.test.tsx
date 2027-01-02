@@ -89,7 +89,8 @@ domTest("a file of the workspace, and a document of a chat", file, async ({ rend
     await until(() => document.querySelector('[data-testid="file-comments-toggle"]') !== null);
     expect(said()).toEqual([]);
     await known(true);
-    expect(said()).toEqual(["Share", "Share this file alone with colleagues, live, for them to comment on it"]);
+    expect(said()).toEqual(["Share"]);
+    expect(document.querySelector('[data-testid="file-share"]')?.getAttribute("title")).toBe("Invite people to read and comment on this file");
 
     await known(false);
     await render(

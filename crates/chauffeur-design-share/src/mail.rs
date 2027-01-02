@@ -150,11 +150,16 @@ fn shown(text: &str) -> String {
 
 impl Sorted<'_> {
     /// What the owner reads of what was held back; none when every invitation goes.
-    pub fn notice(&self) -> Option<String> {
+    pub fn notice(&self, daily: u32) -> Option<String> {
         let mut sentences = Vec::new();
         if !self.over_limit.is_empty() {
+            let invitations = if daily == 1 {
+                "invitation"
+            } else {
+                "invitations"
+            };
             sentences.push(format!(
-                "The share is saved, but no invitation went to {}: Chauffeur sends at most {INVITATIONS_A_DAY} invitations a day for you, and {TO_ONE_A_DAY} to one address. Send them the link yourself.",
+                "The share is saved, but no invitation went to {}: Chauffeur sends at most {daily} {invitations} a day for you, and {TO_ONE_A_DAY} to one address. Send them the link yourself.",
                 self.over_limit.join(", ")
             ));
         }
@@ -414,14 +419,14 @@ mod tests {
                 blocked: vec!["b@x.com"],
             }
         );
-        let notice = sorted.notice().unwrap();
+        let notice = sorted.notice(INVITATIONS_A_DAY).unwrap();
         assert!(notice.contains(
             "no invitation went to e@x.com, d@x.com: Chauffeur sends at most 50 invitations a day"
         ));
         assert!(notice.contains("b@x.com, who stopped e-mails from Chauffeur"));
         let member = sort(vec!["a@x.com", "c@x.com"], |_| false, |_| false, None);
         assert_eq!(member.send.len(), 2);
-        assert_eq!(member.notice(), None);
+        assert_eq!(member.notice(INVITATIONS_A_DAY), None);
         assert_eq!(
             sort(vec!["a@x.com"], |_| false, |_| false, Some(0))
                 .send

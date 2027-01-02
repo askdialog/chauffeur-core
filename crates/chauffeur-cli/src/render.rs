@@ -1667,6 +1667,9 @@ pub fn workspace_share(s: &chauffeur_protocol::client::WorkspaceShareState) -> S
         Some(ids) => format!("chats      {}", ids.join(", ")),
         None => "chats      all, those created later too".into(),
     });
+    if let Some(notice) = &share.notice {
+        lines.push(format!("notes      {notice}"));
+    }
     if !share.viewers.is_empty() {
         lines.push(format!("viewing    {}", share.viewers.join(", ")));
     }

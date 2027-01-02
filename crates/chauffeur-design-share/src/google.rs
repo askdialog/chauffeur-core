@@ -32,6 +32,7 @@ struct Jwks {
 
 #[derive(Deserialize, Debug, PartialEq)]
 pub struct Claims {
+    pub sub: String,
     pub email: Option<String>,
     #[serde(default)]
     pub email_verified: bool,
@@ -91,7 +92,7 @@ impl Verifier {
     }
 
     /// Who the token is, once checked.
-    pub async fn verify(&self, token: &str) -> Result<Identity, String> {
+    pub async fn verify(&self, token: &str) -> Result<(Identity, String), String> {
         let header = decode_header(token).map_err(|error| format!("Not an ID token: {error}"))?;
         let kid = header.kid.ok_or("The ID token names no key")?;
         let jwk = self.key(&kid).await?;
@@ -102,7 +103,7 @@ impl Verifier {
         validation.set_issuer(&ISSUERS);
         let data = decode::<Claims>(token, &key, &validation)
             .map_err(|error| format!("The ID token was refused: {error}"))?;
-        check_claims(&data.claims)
+        Ok((check_claims(&data.claims)?, data.claims.sub))
     }
 }
 
@@ -125,6 +126,7 @@ mod tests {
 
     fn claims(email: &str, verified: bool, hd: Option<&str>, name: Option<&str>) -> Claims {
         Claims {
+            sub: "account".into(),
             email: Some(email.into()),
             email_verified: verified,
             hd: hd.map(Into::into),
@@ -155,6 +157,7 @@ mod tests {
         );
         assert!(
             check_claims(&Claims {
+                sub: "account".into(),
                 email: None,
                 email_verified: true,
                 hd: None,

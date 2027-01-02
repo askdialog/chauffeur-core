@@ -821,7 +821,7 @@ function FileView({
               size="sm"
               variant="ghost"
               onClick={() => setSharing(true)}
-              title="Share this file alone with colleagues, live, for them to comment on it"
+              title="Invite people to read and comment on this file"
               data-testid="file-share"
             >
               <Share2 size={12} /> {fileShare?.share && !fileShare.share.stopped ? "Shared" : "Share"}

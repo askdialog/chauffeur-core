@@ -502,7 +502,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
                 // Only a link opened from outside gets here, before the daemon said or without a service.
                 noShareService && <span className="text-faint">This version of Chauffeur does not import shared workspaces. Open the link in your browser to read this one.</span>
               ) : !workspaceShare.trim() ? (
-                <span className="text-faint">Paste the link a colleague shared: its conversations and notes are copied into new chats.</span>
+                <span className="text-faint">Paste the shared link. its conversations and notes are copied into new chats.</span>
               ) : !isWorkspaceShareLink(workspaceShare) ? (
                 <span className="text-faint">Paste a workspace share link (…/w/&lt;id&gt;).</span>
               ) : !signedInEmail ? (

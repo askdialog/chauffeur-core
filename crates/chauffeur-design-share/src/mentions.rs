@@ -14,7 +14,7 @@ use chauffeur_protocol::design_share::{
     ToMentionsDaemon, ToReviewer,
 };
 use chauffeur_protocol::workspace_share::{ShareComment, ToGuest};
-use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use tokio::sync::broadcast;
 
 use crate::store::{ShareRow, WantedDigest, WantedMention, WorkspaceShareRow};
 use crate::{Identity, Service, first_name, now_ms};
@@ -271,8 +271,7 @@ fn excerpt(text: &str) -> String {
 /// A signed-in daemon listening for its user's mentions.
 pub(crate) struct UserConnection {
     id: u64,
-    identity: Identity,
-    tx: mpsc::UnboundedSender<ToMentionsDaemon>,
+    tx: crate::PageSender,
 }
 
 impl Service {
@@ -431,27 +430,20 @@ impl Service {
             .store
             .mentions_of(&who.email, MAX_LISTED)
             .unwrap_or_default();
-        let mut designs: HashMap<String, Option<(ShareRow, Vec<DesignComment>)>> = HashMap::new();
-        let mut workspaces: HashMap<String, Option<(WorkspaceShareRow, Vec<ShareComment>)>> =
-            HashMap::new();
+        let mut designs: HashMap<String, Option<ShareRow>> = HashMap::new();
+        let mut workspaces: HashMap<String, Option<WorkspaceShareRow>> = HashMap::new();
         let mut mentions: Vec<Mentioned> = Vec::new();
         for row in rows {
             let mentioned = match row.place {
                 MentionPlace::Design => {
-                    let entry = designs.entry(row.share_id.clone()).or_insert_with(|| {
+                    let share = designs.entry(row.share_id.clone()).or_insert_with(|| {
                         let share = self.store.share(&row.share_id).ok().flatten()?;
-                        if !share.can_view(who) {
-                            return None;
-                        }
-                        let comments = self.store.comments(&share.id).ok()?;
-                        Some((share, comments))
+                        share.can_view(who).then_some(share)
                     });
-                    let Some((share, comments)) = entry else {
-                        continue;
-                    };
-                    let Some(comment) = comments.iter().find(|c| c.id == row.comment_id) else {
-                        continue;
-                    };
+                    let Some(share) = share else { continue };
+                    let comment: Option<DesignComment> =
+                        self.store.comment(row.place, &share.id, &row.comment_id);
+                    let Some(comment) = comment else { continue };
                     Mentioned {
                         id: row.id,
                         place: MentionPlace::Design,
@@ -470,18 +462,14 @@ impl Service {
                     }
                 }
                 MentionPlace::Workspace => {
-                    let entry = workspaces.entry(row.share_id.clone()).or_insert_with(|| {
+                    let share = workspaces.entry(row.share_id.clone()).or_insert_with(|| {
                         let share = self.store.workspace_share(&row.share_id).ok().flatten()?;
-                        share.role_of(who)?;
-                        let comments = self.store.workspace_comments(&share.id).ok()?;
-                        Some((share, comments))
+                        share.role_of(who).is_some().then_some(share)
                     });
-                    let Some((share, comments)) = entry else {
-                        continue;
-                    };
-                    let Some(comment) = comments.iter().find(|c| c.id == row.comment_id) else {
-                        continue;
-                    };
+                    let Some(share) = share else { continue };
+                    let comment: Option<ShareComment> =
+                        self.store.comment(row.place, &share.id, &row.comment_id);
+                    let Some(comment) = comment else { continue };
                     Mentioned {
                         id: row.id,
                         place: MentionPlace::Workspace,
@@ -549,7 +537,7 @@ impl Service {
                     )
                 }
             };
-            let connections: Vec<mpsc::UnboundedSender<ToMentionsDaemon>> = self
+            let connections: Vec<crate::PageSender> = self
                 .users
                 .lock()
                 .unwrap()
@@ -569,6 +557,7 @@ impl Service {
                     authors: digest.authors,
                 }],
             };
+            let message = crate::page_update(&message, false);
             for tx in connections {
                 let _ = tx.send(message.clone());
             }
@@ -592,19 +581,9 @@ impl Service {
 
     /// Each connected daemon of these users hears of their mentions, whole.
     pub(crate) fn tell_users(&self, emails: &HashSet<String>) {
-        let connections: Vec<(Identity, mpsc::UnboundedSender<ToMentionsDaemon>)> = {
-            let users = self.users.lock().unwrap();
-            emails
-                .iter()
-                .filter_map(|email| users.get(email))
-                .flatten()
-                .map(|c| (c.identity.clone(), c.tx.clone()))
-                .collect()
-        };
-        for (identity, tx) in connections {
-            let _ = tx.send(ToMentionsDaemon::Mentions {
-                mentions: self.mentions_for(&identity),
-            });
+        let users = self.users.lock().unwrap();
+        for connection in emails.iter().filter_map(|email| users.get(email)).flatten() {
+            let _ = connection.tx.send(crate::PageUpdate::Refresh);
         }
     }
 }
@@ -622,11 +601,12 @@ fn text<T: serde::Serialize>(message: &T) -> Message {
 pub async fn user_socket(
     service: Arc<Service>,
     mut socket: WebSocket,
-    room: Option<OwnedSemaphorePermit>,
+    room: Option<crate::Room>,
+    meter: Option<crate::meter::MeterHandle>,
 ) {
     let refused = |reason: String| text(&ToMentionsDaemon::Refused { reason });
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
-    drop(room);
+
     let Ok(Some(Ok(Message::Text(first)))) = hello else {
         let _ = socket.send(refused("Say hello first".into())).await;
         return;
@@ -657,19 +637,26 @@ pub async fn user_socket(
         }
     };
 
+    if let Some(m) = meter {
+        let team = crate::pressure::priority(&service, &identity).then(|| identity.clone());
+        m.0.load.protect(team);
+    }
+    drop(first);
+    drop(room);
+    let mut access = service.access.subscribe();
+    if let Err(error) = service.account_generation(&identity.email) {
+        let _ = socket.send(refused(error.1)).await;
+        return;
+    }
     let id = service.next_connection();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ToMentionsDaemon>();
+    let (tx, mut rx) = broadcast::channel(8);
     service
         .users
         .lock()
         .unwrap()
         .entry(identity.email.clone())
         .or_default()
-        .push(UserConnection {
-            id,
-            identity: identity.clone(),
-            tx,
-        });
+        .push(UserConnection { id, tx });
     let first = ToMentionsDaemon::Mentions {
         mentions: service.mentions_for(&identity),
     };
@@ -680,9 +667,17 @@ pub async fn user_socket(
         ping.tick().await;
         loop {
             tokio::select! {
+                _ = crate::moderation::changed(&mut access, None) => {
+                    if service.account_generation(&identity.email).is_err() { break; }
+                    if socket.send(text(&ToMentionsDaemon::Mentions { mentions: service.mentions_for(&identity) })).await.is_err() { break; }
+                }
                 outgoing = rx.recv() => {
-                    let Some(message) = outgoing else { break };
-                    if socket.send(text(&message)).await.is_err() {
+                    let message=match outgoing {
+                        Ok(crate::PageUpdate::Message(message,_))=>message,
+                        Ok(crate::PageUpdate::Refresh)=>text(&ToMentionsDaemon::Mentions {mentions:service.mentions_for(&identity)}),
+                        Err(_)=>break,
+                    };
+                    if socket.send(message).await.is_err() {
                         break;
                     }
                 }

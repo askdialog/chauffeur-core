@@ -30,7 +30,7 @@ export function isShared(state: AnyShareState | undefined): boolean {
 
 /** What the Share button's title says. */
 export function shareTitle(state: DesignShareState | undefined): string {
-  if (!isShared(state)) return "Share this design live with named colleagues (Google sign-in)";
+  if (!isShared(state)) return "Share this design by email";
   const viewers = state?.share?.viewers.length ?? 0;
   const who = viewers === 0 ? "nobody looking now" : viewers === 1 ? `${state?.share?.viewers[0]} is looking` : `${viewers} looking`;
   const named = state?.share?.reviewers.length ?? 0;
@@ -39,11 +39,12 @@ export function shareTitle(state: DesignShareState | undefined): string {
 
 /** The connection, in a word for the dialog. */
 export function connectionLabel(state: AnyShareState | undefined): { text: string; tone: "online" | "off" | "failed" | "busy" } {
+  if (!isShared(state) && state?.connection.state === "failed") return { text: state.connection.message, tone: "failed" };
   if (!isShared(state)) return { text: "Not shared", tone: "off" };
   const c = state?.connection;
   if (!c || c.state === "off") return { text: "Not connected", tone: "off" };
   if (c.state === "connecting") return { text: "Connecting…", tone: "busy" };
-  if (c.state === "failed") return { text: `Offline: ${c.message}. The share shows its last state.`, tone: "failed" };
+  if (c.state === "failed") return { text: `Offline: ${c.message.replace(/\.$/, "")}. The share shows its last state.`, tone: "failed" };
   return { text: "Live", tone: "online" };
 }
 

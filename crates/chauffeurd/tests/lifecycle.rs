@@ -20828,6 +20828,115 @@ async fn the_share_service_s_limits_reach_the_owner_in_its_own_words() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_outside_owner_s_notes_over_the_limit_wait_while_their_share_stays_live() {
+    use chauffeur_design_share::{Auth, Config, Service, data_paths, store::Store};
+    use chauffeur_protocol::client::{ShareConnection, WorkspaceShareStartParams};
+
+    let service_dir = tempfile::tempdir().unwrap();
+    let (db, files) = data_paths(service_dir.path());
+    let service = Service::new(
+        Store::open(&db).unwrap(),
+        files,
+        Auth::InsecureDev,
+        Config {
+            public_url: "https://design.example".into(),
+            workspace_url: None,
+            cookie_domain: None,
+            member_domain: Some("example.com".into()),
+            site_url: None,
+            session_key: None,
+            web_client_id: None,
+            web_dir: None,
+            secure_cookies: false,
+            mailer: chauffeur_design_share::mail::Mailer::Off,
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = service.router();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let f = fixture_with(
+        49650,
+        &format!("[design_share]\nurl = \"{base}/\"\n\n[office]\ndev_email = \"dan@gmail.com\"\n"),
+    );
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    let notes = PathBuf::from(&ws.path).join(".chauffeur/research");
+    std::fs::create_dir_all(&notes).unwrap();
+    for i in 10..27 {
+        std::fs::write(notes.join(format!("{i}.md")), vec![b'x'; 1024 * 1000]).unwrap();
+    }
+    let shared = d
+        .workspace_shares
+        .start(&WorkspaceShareStartParams {
+            chat_ids: None,
+            all_chats: None,
+            workspace: ws.id.clone(),
+            guests: vec![],
+            team: None,
+        })
+        .await
+        .unwrap();
+    let id = shared.share.unwrap().id;
+    let held = || service.store.notes_page(&id, "").unwrap().len();
+    // The notice, once the share is live.
+    let notice = async |wanted: bool| {
+        for _ in 0..100 {
+            let state = d.workspace_shares.state(&ws.id).unwrap();
+            let notice = state.share.unwrap().notice;
+            if state.connection == ShareConnection::Online && notice.is_some() == wanted {
+                return notice;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the notice never changed");
+    };
+    let told = notice(true).await.unwrap();
+    assert!(
+        told.starts_with("Guests get no new notes: yours take 16.7 MB, more than the 16 MB"),
+        "{told}"
+    );
+    assert_eq!(held(), 0);
+
+    for i in 10..12 {
+        std::fs::remove_file(notes.join(format!("{i}.md"))).unwrap();
+    }
+    assert!(notice(false).await.is_none());
+    for _ in 0..50 {
+        if held() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        service.store.notes_page(&id, "").unwrap()[0].path,
+        "research/12.md"
+    );
+
+    // Light ones, whose names alone take more than 1 MB.
+    let named = (0..3).fold(notes.join("named"), |dir, _| dir.join("n".repeat(250)));
+    std::fs::create_dir_all(&named).unwrap();
+    for i in 0..1400 {
+        std::fs::write(named.join(format!("{i}.md")), "x").unwrap();
+    }
+    let told = notice(true).await.unwrap();
+    assert!(
+        told.starts_with(
+            "Guests get no new notes: the names of yours take 1.1 MB, more than the 1 MB"
+        ),
+        "{told}"
+    );
+    std::fs::remove_dir_all(notes.join("named")).unwrap();
+    assert!(notice(false).await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_screen_under_a_new_name_is_sent_before_the_old_one_goes_but_for_want_of_room() {
     use axum::http::{Method, StatusCode};
     use axum::response::IntoResponse;
@@ -20908,7 +21017,8 @@ async fn a_screen_under_a_new_name_is_sent_before_the_old_one_goes_but_for_want_
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("cart.html"), "<p>Cart</p>").unwrap();
     let is_asked = async |expected: &[&str]| {
-        let all = tokio::time::timeout(Duration::from_secs(20), async {
+        // A refused upload is tried again after 15 seconds.
+        let all = tokio::time::timeout(Duration::from_secs(45), async {
             while asked.lock().unwrap().len() < expected.len() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }

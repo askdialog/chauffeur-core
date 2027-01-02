@@ -513,7 +513,7 @@ function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inU
               icon: <Download size={13} />,
               shortcut: "i",
               disabled: !actions.design,
-              hint: actions.design ? "A design a colleague shared with you, into a design chat of your own" : (actions.reason ?? ""),
+              hint: actions.design ? "A design shared with you, into a design chat of your own" : (actions.reason ?? ""),
               onSelect: () => setImporting(true),
             }] : []),
           ]}
@@ -2077,7 +2077,7 @@ export const ComposerBox = memo(function ComposerBox({
 
 /** What the composer says once a shared design was imported: the user presses Send, or not. */
 function importBrief(url: string): string {
-  return `This design was imported from a colleague's share (${url}): read canvas.json and comments.json in the design folder, then wait for what to change.`;
+  return `This design was imported from a shared link (${url}): read canvas.json and comments.json in the design folder, then wait for what to change.`;
 }
 
 /** The link of a shared design, for `design.import` (story 51). */
@@ -2120,7 +2120,7 @@ function ImportDesignDialog({ onClose, onImport }: { onClose: () => void; onImpo
         }}
       >
         <p className="text-[12.5px] text-muted">
-          The link a colleague shared with you (<span className="text-fg">…/s/…</span>). Its screens and comments land in a new design chat of this workspace, for your own agent; the share itself is left as it is.
+          The link shared with you (<span className="text-fg">…/s/…</span>). Its screens and comments land in a new design chat of this workspace, for your own agent; the share itself is left as it is.
         </p>
         <input
           className={inputClass}

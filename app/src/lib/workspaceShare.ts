@@ -54,7 +54,7 @@ export function shareIndicator(state: WorkspaceShareState | undefined): { viewer
   if (!isShared(state) || !state?.share) return null;
   const { guests, team, viewers } = state.share;
   const suggest = guests.filter((g) => g.role === "suggest").length;
-  const named = guests.length === 0 ? (team ? "the team" : "nobody yet") : `${guests.length} ${guests.length === 1 ? "colleague" : "colleagues"}${team ? " and the team" : ""}`;
+  const named = guests.length === 0 ? (team ? "the team" : "nobody yet") : `${guests.length} ${guests.length === 1 ? "guest" : "guests"}${team ? " and the team" : ""}`;
   const looking = viewers.length === 0 ? "nobody looking now" : viewers.length === 1 ? `${viewers[0]} is looking` : `${viewers.length} looking`;
   const suggesting = suggest > 0 ? `, ${suggest} can suggest` : "";
   return { viewers: viewers.length, title: `Shared with ${named}${suggesting}: ${looking}` };

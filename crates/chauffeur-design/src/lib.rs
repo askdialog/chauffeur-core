@@ -90,7 +90,26 @@ struct ManifestScreen {
 /// The canvas of a design folder as it is now. A screen's URL is `base_url` followed by its
 /// path, percent-encoded; none without a base, or when the file is missing or outside the folder.
 pub fn read_canvas(chat_id: &str, dir: &Path, base_url: Option<&str>) -> CanvasResult {
-    let (manifest, error) = match std::fs::read_to_string(dir.join(MANIFEST)) {
+    read_canvas_limited(chat_id, dir, base_url, u64::MAX)
+}
+
+/// Read a hosted manifest within the caller's byte budget.
+pub fn read_canvas_limited(
+    chat_id: &str,
+    dir: &Path,
+    base_url: Option<&str>,
+    limit: u64,
+) -> CanvasResult {
+    use std::io::Read;
+    let read = std::fs::File::open(dir.join(MANIFEST)).and_then(|file| {
+        let mut text = String::new();
+        if file.metadata()?.len() > limit {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        file.take(limit).read_to_string(&mut text)?;
+        Ok(text)
+    });
+    let (manifest, error) = match read {
         Ok(text) => match serde_json::from_str::<Manifest>(&text) {
             Ok(manifest) => (Some(manifest), None),
             Err(error) => (None, Some(error.to_string())),
@@ -335,6 +354,8 @@ mod tests {
         assert_eq!(canvas.error, None);
         let screens = &canvas.pages[0].sections[0].screens;
         assert_eq!(canvas.pages[0].name, "Login");
+        let hosted = read_canvas_limited("c1", dir.path(), None, 10);
+        assert!(hosted.pages.iter().all(|page| page.name != "Login"));
         assert_eq!(
             screens[0].url.as_deref(),
             Some("http://127.0.0.1:9/s/w/c1/sign%20in/empty.html")

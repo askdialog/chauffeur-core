@@ -11,9 +11,8 @@ chauffeur-protocol.workspace = true
 chauffeur-design.workspace = true
 anyhow.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tokio.workspace = true
-tokio-util.workspace = true
 futures-util.workspace = true
 axum.workspace = true
 clap.workspace = true
@@ -26,13 +25,17 @@ base64.workspace = true
 rand.workspace = true
 chrono.workspace = true
 hex.workspace = true
+libc.workspace = true
+socket2 = { version = "0.6", features = ["all"] }
 hmac = "0.13"
 url.workspace = true
 jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
 
-[dev-dependencies]
 tokio-tungstenite.workspace = true
+
+[dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [[bin]]
 name = "chauffeur-design-share"

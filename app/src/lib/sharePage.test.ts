@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { flashFor, initials, liveLabel, noAccessText, refusalText, sharedWithYou, shareIdOf, signInTokenOf, socketUrl } from "./sharePage";
+import type { ToReviewer } from "@chauffeur/protocol";
+import { flashFor, initials, liveLabel, noAccessText, refusalText, sharedWithYou, shareIdOf, signInTokenOf, socketReader, socketUrl } from "./sharePage";
 
 describe("the share named in the address", () => {
   test("is the hex id of /s/<id>, and nothing else", () => {
@@ -42,6 +43,20 @@ describe("a refusal", () => {
     expect(refusalText(404, null)).toBe("There is no such share.");
     expect(refusalText(500, "Something failed on the share service; try again")).toBe("Something failed on the share service; try again");
   });
+});
+
+test("a message that comes in parts is read with its last one", () => {
+  const read = socketReader<ToReviewer>();
+  const viewers = (names: string[]) => ({ type: "viewers", viewers: names }) as const satisfies ToReviewer;
+  const long = JSON.stringify(viewers(["Zoé \"Z\"", "Ann"]));
+  const part = (text: string, last: boolean) => read(JSON.stringify({ type: "part", text, last } satisfies ToReviewer));
+  for (let again = 0; again < 2; again++) {
+    expect(part(long.slice(0, 30), false)).toBeNull();
+    expect(part(long.slice(30, 40), false)).toBeNull();
+    expect(part(long.slice(40), true)).toEqual(viewers(["Zoé \"Z\"", "Ann"]));
+    expect(read(JSON.stringify(viewers([])))).toEqual(viewers([]));
+  }
+  expect(read("not a message")).toBeNull();
 });
 
 test("only screens flash when files change", () => {

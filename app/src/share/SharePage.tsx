@@ -15,7 +15,7 @@ import { CopyCanvasLink } from "@/components/design/CopyCanvasLink";
 import { counts as commentCounts, type Draft, pinsToDraw, type Thread, threadsOf } from "@/lib/comments";
 import { mentions as mentionsMe, threadParam, unreadThreads } from "@/lib/mentions";
 import { errorMessage } from "@/lib/rpc";
-import { flashFor, initials, liveLabel, noAccessText, refusalText, sharedWithYou, shareIdOf, signInTokenOf, socketUrl } from "@/lib/sharePage";
+import { flashFor, initials, liveLabel, noAccessText, refusalText, sharedWithYou, shareIdOf, signInTokenOf, socketReader, socketUrl } from "@/lib/sharePage";
 import { parseEmails } from "@/lib/share";
 import { FullScreenSection, PresentScreens } from "@/components/design/CanvasOverlays";
 import { CanvasViewport } from "@/components/design/CanvasViewport";
@@ -37,6 +37,7 @@ import { ReturnToReview } from "./mobileAuth";
 import { appReviewUrl } from "./mobileAuthContext";
 import { SharedDocument } from "./SharedDocument";
 import { commentsOn, displayName, type LinkManifest, linkedTarget, MANIFEST } from "./linkedFiles";
+import { Policies, ShareFooter } from "./ShareFooter";
 import { MobileReview } from "./MobileReview";
 import "./mobileReview.css";
 
@@ -156,6 +157,7 @@ export function ShareGate<T>({
         <Backdrop>
           <SignIn id={id!} kind={words.kind} config={phase.config} owner={phase.owner} error={phase.error} onToken={onToken} />
         </Backdrop>
+        <footer className="flex justify-center gap-4 bg-bg text-xs text-muted"><Policies config={phase.config} /></footer>
       </Shell>
     );
   }
@@ -176,12 +178,15 @@ export function ShareGate<T>({
     return (
       <Shell brand={words.brand}>
         <Backdrop>
-          <Card icon={<Lock size={18} />} title={phase.text === "This share was stopped." ? "This design is no longer shared" : phase.text} testId="share-refused">{phase.text === "This share was stopped." && <p className="text-[13px] text-muted">The owner stopped sharing it. Existing comments remain with the design owner.</p>}<Button onClick={() => void open()}>Try again</Button></Card>
+          <Card icon={<Lock size={18} />} title={phase.text === "This share was stopped." ? "This link is no longer shared" : phase.text} testId="share-refused"><Button onClick={() => void open()}>Try again</Button></Card>
         </Backdrop>
       </Shell>
     );
   }
-  return <>{children({ id: id!, me: phase.me, first: phase.snapshot, onRefused, onSignedOut })}</>;
+  return <div className="flex h-dvh flex-col">
+    {children({ id: id!, me: phase.me, first: phase.snapshot, onRefused, onSignedOut })}
+    <ShareFooter kind={words.kind} id={id!} />
+  </div>;
 }
 
 export function SharePage() {
@@ -718,6 +723,7 @@ function OpenShare({
     setTimeout(() => setFlash((current) => Object.fromEntries(Object.entries(current).filter(([, at]) => at !== stamp))), FLASH_MS);
   }, []);
 
+  const pendingComment = useRef<{ matches: (comment: DesignComment) => boolean; finish: (ok: boolean) => void } | null>(null);
   // The reviewer socket: the snapshot again at each (re)connection, then what changes; reconnects
   // with backoff until the share refuses the reviewer.
   useEffect(() => {
@@ -727,6 +733,7 @@ function OpenShare({
     let active: WebSocket | null = null;
     const connect = () => {
       const ws = new WebSocket(socketUrl(location, id));
+      const read = socketReader<ToReviewer>();
       socket.current = ws;
       active = ws;
       ws.onopen = () => {
@@ -736,12 +743,8 @@ function OpenShare({
       };
       ws.onmessage = (event) => {
         if (closed || socket.current !== ws) return;
-        let message: ToReviewer;
-        try {
-          message = JSON.parse(String(event.data)) as ToReviewer;
-        } catch {
-          return;
-        }
+        const message = read(event.data);
+        if (!message) return;
         switch (message.type) {
           case "snapshot":
             setSnapshotEpoch(epoch => epoch + 1);
@@ -764,6 +767,7 @@ function OpenShare({
             break;
           case "comment": {
             const comment = message.comment;
+            if (comment.author.email === me.email && pendingComment.current?.matches(comment)) pendingComment.current.finish(true);
             // A comment that mentions the reader for the first time: told, and unread until opened.
             const known = liveRef.current.comments.some((c) => c.id === comment.id && mentionsMe(c, me.email));
             const fresh = !known && comment.author.email !== me.email && mentionsMe(comment, me.email);
@@ -794,6 +798,7 @@ function OpenShare({
             setLive((l) => ({ ...l, people: message.people }));
             break;
           case "error":
+            pendingComment.current?.finish(false);
             setToast(message.reason);
             break;
           case "refused":
@@ -804,6 +809,7 @@ function OpenShare({
       };
       ws.onclose = () => {
         if (socket.current !== ws) return;
+        pendingComment.current?.finish(false);
         setRoster(null);
         setConnected(false);
         socket.current = null;
@@ -830,6 +836,28 @@ function OpenShare({
     ws.send(JSON.stringify(message));
     return true;
   };
+
+  // Only the echo from the service confirms a write. Keep the editor on a refusal.
+  const post = (message: Extract<FromReviewer, { type: "add" | "edit" }>) =>
+    new Promise<boolean>((resolve) => {
+      if (pendingComment.current || !say(message)) return resolve(false);
+      const finish = (ok: boolean) => {
+        clearTimeout(timer);
+        pendingComment.current = null;
+        resolve(ok);
+      };
+      const timer = setTimeout(() => {
+        setToast("Could not confirm your comment. Check the thread before retrying.");
+        finish(false);
+      }, 30000);
+      const matches = (comment: DesignComment) => {
+        if (comment.text !== message.text.trim()) return false;
+        if (message.type === "edit") return comment.id === message.id;
+        if (liveRef.current.comments.some((c) => c.id === comment.id)) return false;
+        return message.reply_to ? comment.reply_to === message.reply_to : !comment.reply_to && comment.screen === message.screen;
+      };
+      pendingComment.current = { matches, finish };
+    });
 
   // --- the canvas ---
   const [page, setPage] = useState(0);
@@ -930,11 +958,10 @@ function OpenShare({
   };
   const withMentions = (mentions: Mention[]) => (mentions.length > 0 ? mentions : undefined);
   const addComment = (d: Draft, text: string, mentions: Mention[]) => {
-    void inviteMentioned(mentions).then((ok) => {
+    void inviteMentioned(mentions).then(async (ok) => {
       if (!ok) return;
-      say({ type: "add", screen: d.file, pin: d.whole ? undefined : { x: d.x, y: d.y, element: d.element ?? undefined }, text, mentions: withMentions(mentions) });
+      if (await post({ type: "add", screen: d.file, pin: d.whole ? undefined : { x: d.x, y: d.y, element: d.element ?? undefined }, text, mentions: withMentions(mentions) })) setDraft(null);
     });
-    setDraft(null);
   };
   // The threads mentioning the reader that they have not opened; opening one reads it.
   const unread = useMemo(() => unreadThreads(live.comments, live.unread), [live.comments, live.unread]);
@@ -1021,10 +1048,10 @@ function OpenShare({
           stale={stale.has(shownThread.comment.id)}
           mentionSetup={mentionSetup}
           onReply={(threadId, text, mentions) =>
-            void inviteMentioned(mentions).then((ok) => ok && say({ type: "add", screen: "", text, reply_to: threadId, mentions: withMentions(mentions) }))
+            inviteMentioned(mentions).then((ok) => ok && post({ type: "add", screen: "", text, reply_to: threadId, mentions: withMentions(mentions) }))
           }
           onResolve={(threadId, resolved) => say({ type: "resolve", id: threadId, resolved })}
-          onEdit={(commentId, text, mentions) => void inviteMentioned(mentions).then((ok) => ok && say({ type: "edit", id: commentId, text, mentions }))}
+          onEdit={(commentId, text, mentions) => inviteMentioned(mentions).then((ok) => ok && post({ type: "edit", id: commentId, text, mentions }))}
           onDelete={(commentId) => {
             say({ type: "delete", id: commentId });
             setOpenThread((current) => (current === commentId ? null : current));
@@ -1070,16 +1097,16 @@ function OpenShare({
   const documentActions: CommentActions = {
     // A comment not sent (no socket, an invitation refused) rejects: its draft stays.
     add: async (quote, text, mentions) => {
-      if (!fileName || !(await inviteMentioned(mentions)) || !say({ type: "add", screen: shown ?? fileName, quote, text, mentions: withMentions(mentions) })) {
+      if (!fileName || !(await inviteMentioned(mentions)) || !await post({ type: "add", screen: shown ?? fileName, quote, text, mentions: withMentions(mentions) })) {
         throw new Error("not sent");
       }
     },
     reply: async (threadId, text, mentions) => {
-      if (!(await inviteMentioned(mentions)) || !say({ type: "add", screen: "", text, reply_to: threadId, mentions: withMentions(mentions) })) {
+      if (!(await inviteMentioned(mentions)) || !await post({ type: "add", screen: "", text, reply_to: threadId, mentions: withMentions(mentions) })) {
         throw new Error("not sent");
       }
     },
-    edit: (commentId, text, mentions) => void inviteMentioned(mentions).then((ok) => ok && say({ type: "edit", id: commentId, text, mentions })),
+    edit: (commentId, text, mentions) => inviteMentioned(mentions).then((ok) => ok && post({ type: "edit", id: commentId, text, mentions })),
     remove: (commentId) => say({ type: "delete", id: commentId }),
     resolve: (threadId, resolved) => say({ type: "resolve", id: threadId, resolved }),
     opened: markSeen,
@@ -1098,7 +1125,7 @@ function OpenShare({
 
 
   return (
-    <div className="flex h-dvh w-screen flex-col bg-bg text-fg" data-testid="share-page">
+    <div className="flex min-h-0 flex-1 w-screen flex-col bg-bg text-fg" data-testid="share-page">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line px-3">
         <img src={icon} alt="Chauffeur" width={18} height={18} className="shrink-0 rounded-[4px]" />
         <span className="min-w-0 truncate text-[13px] font-semibold" title={first.title} data-testid="share-title">

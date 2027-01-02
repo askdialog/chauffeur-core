@@ -276,7 +276,7 @@ export function PassageComments({
                     busy={busy}
                     stale={stale.has(thread.comment.id)}
                     mentionSetup={mentionSetup}
-                    onReply={(id, text, mentions) => void actions.reply(id, text, mentions, false).catch(() => {})}
+                    onReply={(id, text, mentions) => actions.reply(id, text, mentions, false).catch(() => false)}
                     onReplyAndSend={canSend ? (id, text, mentions) => void actions.reply(id, text, mentions, true).catch(() => {}) : undefined}
                     onResolve={actions.resolve}
                     onEdit={actions.edit}

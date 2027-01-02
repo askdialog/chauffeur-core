@@ -71,9 +71,9 @@ describe("the guests in the dialog", () => {
 
 describe("the sidebar's word on a shared workspace", () => {
   test("names how many are on it, who can suggest and who is looking", () => {
-    expect(shareIndicator(state())).toEqual({ viewers: 0, title: "Shared with 2 colleagues, 1 can suggest: nobody looking now" });
+    expect(shareIndicator(state())).toEqual({ viewers: 0, title: "Shared with 2 guests, 1 can suggest: nobody looking now" });
     expect(shareIndicator(state({ viewers: ["bob@example.com"], team: true }))?.title).toBe(
-      "Shared with 2 colleagues and the team, 1 can suggest: bob@example.com is looking",
+      "Shared with 2 guests and the team, 1 can suggest: bob@example.com is looking",
     );
   });
 

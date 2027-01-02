@@ -41,4 +41,8 @@ stopped: boolean,
  * not e-mailed (a limit, an address that stopped Chauffeur's e-mails). The share is saved
  * all the same.
  */
-notice?: string, };
+notice?: string, 
+/**
+ * What its notes may weigh together (`note_weight`), in bytes; none: no limit.
+ */
+notes_max?: number, };

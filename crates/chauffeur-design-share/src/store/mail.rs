@@ -78,13 +78,17 @@ impl Store {
         address: Option<&str>,
         since: u64,
     ) -> anyhow::Result<u32> {
-        let member = domain.map(|domain| format!("@{domain}"));
+        let member = domain;
         Ok(self.conn.lock().unwrap().query_row(
-            "SELECT COUNT(*) FROM emails_sent WHERE kind = ?1 AND at > ?2 \
-             AND (?3 IS NULL OR SUBSTR(owner_email, -LENGTH(?3)) != ?3) AND (?4 IS NULL OR address = ?4)",
+            "SELECT COUNT(*) FROM emails_sent WHERE (kind = ?1 OR kind = 'sign_in_link') AND owner_email IS NOT NULL AND at > ?2 \
+             AND owner_email NOT IN (SELECT email FROM verified_domains WHERE domain=?3) AND (?4 IS NULL OR address = ?4)",
             params![EmailKind::Invitation.name(), since as i64, member, address],
             |row| row.get(0),
         )?)
+    }
+
+    pub fn owner_links_since(&self, owner: &str, since: u64) -> anyhow::Result<u32> {
+        Ok(self.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM emails_sent WHERE kind='sign_in_link' AND owner_email=?1 AND at>?2",params![owner,since as i64],|row|row.get(0))?)
     }
 
     /// The sign-in links sent to an address since `since`.
@@ -188,6 +192,7 @@ mod tests {
         store
             .log_email(EmailKind::Invitation, Some("dave@z.org"), "a@y.com", 40)
             .unwrap();
+        store.verified_domain("carol@x.com", Some("x.com")).unwrap();
         let outside = |domain, to| store.outside_invitations_since(domain, to, 15).unwrap();
         assert_eq!(outside(None, None), 3);
         assert_eq!(outside(Some("ex.com"), None), 3, "another domain");
@@ -199,6 +204,15 @@ mod tests {
         assert_eq!(outside(None, Some("b@y.com")), 0);
         assert_eq!(store.sign_in_links_since("a@y.com", 0).unwrap(), 1);
         assert_eq!(store.sign_in_links_since("a@y.com", 25).unwrap(), 0);
+        store
+            .log_email(
+                EmailKind::SignInLink,
+                Some("carol@x.com"),
+                "other@y.org",
+                41,
+            )
+            .unwrap();
+        assert_eq!(store.invitations_since("carol@x.com", 15).unwrap(), 2);
     }
 
     #[test]

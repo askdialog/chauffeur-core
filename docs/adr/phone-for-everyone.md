@@ -1,7 +1,7 @@
 # The phone is for everyone
 
 - **Date:** 2026-12-28
-- **Status:** accepted
+- **Status:** superseded in part by [shared-service-allowance](shared-service-allowance.md)
 
 ## Context
 

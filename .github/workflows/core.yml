@@ -73,7 +73,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --exclude chauffeur-app --all-targets -- -D warnings
       - name: Rust tests
-        run: cargo test --locked -p chauffeurd -p chauffeur-cli -p chauffeur-protocol -- --skip docker --skip postgres
+        run: cargo test --locked -p chauffeur-design-share -p chauffeurd -p chauffeur-cli -p chauffeur-protocol -- --skip docker --skip postgres
 
   javascript:
     needs: changes

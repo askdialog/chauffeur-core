@@ -6,12 +6,16 @@
 use chauffeur_protocol::client::CommentAuthor;
 use chauffeur_protocol::events::EventEnvelope;
 use chauffeur_protocol::workspace_share::{
-    Guest, GuestRole, ShareComment, SharedChat, SharedNote, Suggestion,
+    Guest, GuestRole, ShareComment, SharedChat, SharedNote, Suggestion, note_weight,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Store, in_team};
 use crate::Identity;
+
+/// What the notes a reader gets at once weigh, the last one aside. Short, as what happens in the
+/// chats waits behind them.
+const NOTES_PAGE: u64 = 256 * 1024;
 
 /// The chat a stored suggestion or comment is on.
 #[derive(serde::Deserialize)]
@@ -77,6 +81,7 @@ CREATE TABLE IF NOT EXISTS workspace_guests (
     position INTEGER NOT NULL,
     PRIMARY KEY (share_id, email)
 );
+CREATE INDEX IF NOT EXISTS workspace_guests_by_email ON workspace_guests (email);
 CREATE TABLE IF NOT EXISTS workspace_chats (
     share_id TEXT PRIMARY KEY REFERENCES workspace_shares(id),
     json TEXT NOT NULL
@@ -118,7 +123,24 @@ UPDATE workspace_shares SET bytes =
     + (SELECT COALESCE(SUM(LENGTH(CAST(text AS BLOB))), 0) FROM workspace_notes WHERE share_id = id);
 ";
 
-/// Keeps `bytes` in step with the events and the notes, whatever writes or removes them.
+/// Upgrade existing shares and install the matching counters in one transaction.
+pub(super) const SUGGESTION_BYTES: &str = "
+BEGIN IMMEDIATE;
+UPDATE workspace_shares SET bytes=bytes+(SELECT coalesce(sum(length(cast(json AS BLOB))),0)
+    FROM workspace_suggestions WHERE share_id=workspace_shares.id)
+    WHERE NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='suggestion_in');
+CREATE TRIGGER IF NOT EXISTS suggestion_in AFTER INSERT ON workspace_suggestions BEGIN
+    UPDATE workspace_shares SET bytes=bytes+length(cast(NEW.json AS BLOB)) WHERE id=NEW.share_id;
+END;
+CREATE TRIGGER IF NOT EXISTS suggestion_out AFTER DELETE ON workspace_suggestions BEGIN
+    UPDATE workspace_shares SET bytes=bytes-length(cast(OLD.json AS BLOB)) WHERE id=OLD.share_id;
+END;
+CREATE TRIGGER IF NOT EXISTS suggestion_changed AFTER UPDATE OF json ON workspace_suggestions BEGIN
+    UPDATE workspace_shares SET bytes=bytes+length(cast(NEW.json AS BLOB))-length(cast(OLD.json AS BLOB)) WHERE id=NEW.share_id;
+END;
+COMMIT;";
+
+/// Keeps the events and notes counted as they change.
 pub(super) const KEEP_BYTES: &str = "
 CREATE TRIGGER IF NOT EXISTS workspace_event_in AFTER INSERT ON workspace_events BEGIN
     UPDATE workspace_shares SET bytes = bytes + LENGTH(CAST(NEW.json AS BLOB)) WHERE id = NEW.share_id;
@@ -166,6 +188,11 @@ impl Store {
     ) -> anyhow::Result<WorkspaceShareRow> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        anyhow::ensure!(
+            !tx.prepare("SELECT 1 FROM share_accounts WHERE email=?1 AND blocked=1")?
+                .exists([owner.email.to_lowercase()])?,
+            "This account is blocked"
+        );
         tx.execute(
             "INSERT INTO workspace_shares (id, owner_email, owner_name, title, created_at, team, team_domain) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![id, owner.email.to_lowercase(), owner.name, title, now as i64, team_domain.is_some(), team_domain],
@@ -239,6 +266,16 @@ impl Store {
     pub fn stop_workspace_share(&self, id: &str, now: u64) -> anyhow::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        Self::stop_workspace_in(&tx, id, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn stop_workspace_in(
+        tx: &rusqlite::Transaction,
+        id: &str,
+        now: u64,
+    ) -> anyhow::Result<()> {
         tx.execute(
             "UPDATE workspace_shares SET stopped_at = ?2 WHERE id = ?1 AND stopped_at IS NULL",
             params![id, now as i64],
@@ -255,7 +292,7 @@ impl Store {
                 params![id],
             )?;
         }
-        tx.commit()?;
+
         Ok(())
     }
 
@@ -330,6 +367,46 @@ impl Store {
     }
 
     /// A chat's stored events, in their order.
+    pub(crate) fn event_page(
+        &self,
+        id: &str,
+        chat: &str,
+        after: Option<i64>,
+    ) -> anyhow::Result<(Vec<u8>, Option<i64>)> {
+        let conn = self.conn.lock().unwrap();
+        let mut query=conn.prepare_cached("SELECT seq,json FROM workspace_events WHERE share_id=?1 AND chat_id=?2 AND seq>=?3 ORDER BY seq LIMIT 256")?;
+        let mut rows = query.query(params![
+            id,
+            chat,
+            after.map_or(i64::MIN, |s| s.saturating_add(1))
+        ])?;
+        let mut bytes = Vec::new();
+        let mut last = after;
+        if after.is_none() {
+            bytes.push(b'[');
+        }
+        while let Some(row) = rows.next()? {
+            if last.is_some() {
+                bytes.push(b',');
+            }
+            last = Some(row.get(0)?);
+            let json = row.get_ref(1)?.as_str()?;
+            if json.len() > crate::workspace_ws::MAX_EVENT {
+                serde_json::to_writer(&mut bytes, &crate::workspace_ws::read_event(json, chat)?)?;
+            } else {
+                bytes.extend_from_slice(json.as_bytes());
+            }
+            if bytes.len() >= 64 * 1024 && last != Some(i64::MAX) {
+                return Ok((bytes, last));
+            }
+        }
+        if last != after && last != Some(i64::MAX) {
+            return Ok((bytes, last));
+        }
+        bytes.push(b']');
+        Ok((bytes, None))
+    }
+
     pub fn chat_events(&self, id: &str, chat: &str) -> anyhow::Result<Vec<EventEnvelope>> {
         let conn = self.conn.lock().unwrap();
         let mut statement = conn.prepare(
@@ -352,11 +429,35 @@ impl Store {
     ) -> anyhow::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let before = Self::workspace_size(&tx, id)?;
+        // A reconnect sends the history in parts. Keep the matching suffix until its
+        // later batches arrive, even when there is no space left for more events.
+        if self.allowance.is_some()
+            && !events.is_empty()
+            && self.workspace_over_limit(&tx, id, 32 * crate::MB)?
+        {
+            let mut matching=tx.prepare_cached(
+                "SELECT 1 FROM workspace_events WHERE share_id=?1 AND chat_id=?2 AND seq=?3 AND json=?4"
+            )?;
+            let mut same = true;
+            for event in events {
+                if let Some(seq) = event.seq
+                    && !matching.exists(params![id, chat, seq, serde_json::to_string(event)?])?
+                {
+                    same = false;
+                    break;
+                }
+            }
+            if same {
+                return Ok(());
+            }
+        }
         tx.execute(
             "DELETE FROM workspace_events WHERE share_id = ?1 AND chat_id = ?2",
             params![id, chat],
         )?;
         insert_events(&tx, id, chat, events)?;
+        self.check_workspace(&tx, id, before)?;
         tx.commit()?;
         Ok(())
     }
@@ -371,27 +472,59 @@ impl Store {
     ) -> anyhow::Result<usize> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let before = Self::workspace_size(&tx, id)?;
         let kept = insert_events(&tx, id, chat, events)?;
+        self.check_workspace(&tx, id, before)?;
         tx.commit()?;
         Ok(kept)
     }
 
-    /// The notes, by path.
-    pub fn workspace_notes(&self, id: &str) -> anyhow::Result<Vec<SharedNote>> {
+    /// What a snapshot holds whole: of the notes, their names alone, as they go by pages. A chat's
+    /// history travels separately.
+    pub(crate) fn snapshot_bytes(&self, id: &str) -> anyhow::Result<u64> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT comment_bytes +
+             (SELECT coalesce(sum(octet_length(path)),0) FROM workspace_notes WHERE share_id=?1) +
+             (SELECT coalesce(sum(octet_length(json)),0) FROM workspace_chats WHERE share_id=?1) +
+             (SELECT coalesce(sum(octet_length(json)),0) FROM workspace_suggestions WHERE share_id=?1)
+             FROM workspace_shares WHERE id=?1",
+            [id],
+            |r| r.get::<_, i64>(0),
+        )? as u64)
+    }
+
+    /// The notes whose path comes after `path`, in order: as many as go to a reader at once, one
+    /// at least. None: there are no more.
+    pub fn notes_page(&self, id: &str, path: &str) -> anyhow::Result<Vec<SharedNote>> {
         let conn = self.conn.lock().unwrap();
-        let mut statement = conn.prepare(
-            "SELECT path, text, modified_ms FROM workspace_notes WHERE share_id = ?1 ORDER BY path",
+        let mut query = conn.prepare_cached(
+            "SELECT path, text, modified_ms FROM workspace_notes
+             WHERE share_id = ?1 AND path > ?2 ORDER BY path",
         )?;
-        let notes = statement
-            .query_map(params![id], |row| {
-                Ok(SharedNote {
-                    path: row.get(0)?,
-                    text: row.get(1)?,
-                    modified_ms: row.get::<_, i64>(2)? as u64,
-                })
-            })?
-            .collect::<Result<_, _>>()?;
+        let mut rows = query.query([id, path])?;
+        let (mut notes, mut weight) = (Vec::new(), 0);
+        while weight < NOTES_PAGE
+            && let Some(row) = rows.next()?
+        {
+            let note = SharedNote {
+                path: row.get(0)?,
+                text: row.get(1)?,
+                modified_ms: row.get::<_, i64>(2)? as u64,
+            };
+            weight += note_weight(&note.path, note.text.len() as u64);
+            notes.push(note);
+        }
         Ok(notes)
+    }
+
+    /// The paths of the notes after `path`, in order.
+    pub(crate) fn note_paths(&self, id: &str, path: &str) -> anyhow::Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut query = conn.prepare_cached(
+            "SELECT path FROM workspace_notes WHERE share_id = ?1 AND path > ?2 ORDER BY path",
+        )?;
+        let paths = query.query_map([id, path], |row| row.get(0))?;
+        Ok(paths.collect::<Result<_, _>>()?)
     }
 
     pub fn change_workspace_notes(
@@ -402,6 +535,8 @@ impl Store {
     ) -> anyhow::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        self.check_notes(&tx, id, changed, removed)?;
+        let before = Self::workspace_size(&tx, id)?;
         for note in changed {
             tx.execute(
                 "INSERT INTO workspace_notes (share_id, path, text, modified_ms) VALUES (?1, ?2, ?3, ?4) \
@@ -415,13 +550,17 @@ impl Store {
                 params![id, path],
             )?;
         }
+        self.check_workspace(&tx, id, before)?;
         tx.commit()?;
         Ok(())
     }
 
     /// The suggestions, in the order they were first kept.
     pub fn workspace_suggestions(&self, id: &str) -> anyhow::Result<Vec<Suggestion>> {
-        let conn = self.conn.lock().unwrap();
+        Self::suggestions_in(&self.conn.lock().unwrap(), id)
+    }
+
+    fn suggestions_in(conn: &Connection, id: &str) -> anyhow::Result<Vec<Suggestion>> {
         let mut statement = conn
             .prepare("SELECT json FROM workspace_suggestions WHERE share_id = ?1 ORDER BY seq")?;
         let suggestions = statement
@@ -432,32 +571,75 @@ impl Store {
         Ok(suggestions)
     }
 
+    fn finish_suggestions(
+        &self,
+        tx: rusqlite::Transaction<'_>,
+        id: &str,
+        before: i64,
+        pending_before: u32,
+    ) -> anyhow::Result<()> {
+        let team=tx.prepare("SELECT 1 FROM workspace_shares s JOIN verified_domains d ON s.owner_email=d.email WHERE s.id=?1 AND d.domain=?2")?.exists(params![id,self.member_domain])?;
+        let limit = if team { 1000 } else { 200 };
+        let count = || {
+            tx.query_row(
+                "SELECT count(*) FROM workspace_suggestions WHERE share_id=?1",
+                [id],
+                |r| r.get::<_, u32>(0),
+            )
+        };
+        let excess = count()?.saturating_sub(limit);
+        if excess > 0 {
+            tx.execute("DELETE FROM workspace_suggestions WHERE seq IN (
+             SELECT seq FROM workspace_suggestions WHERE share_id=?1 AND json_extract(json,'$.state')!='pending'
+             ORDER BY json_extract(json,'$.at'),seq LIMIT ?2)",params![id,excess])?;
+            // An older share can already exceed today's limit. Let its owner review it.
+            anyhow::ensure!(count()? <= limit.max(pending_before), super::PENDING_LIMIT);
+        }
+        self.check_workspace(&tx, id, before)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Keeps a suggestion by its id, new or changed.
     pub fn upsert_suggestion(&self, id: &str, suggestion: &Suggestion) -> anyhow::Result<()> {
-        self.conn.lock().unwrap().execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let before = Self::workspace_size(&tx, id)?;
+        let pending=tx.query_row("SELECT count(*) FROM workspace_suggestions WHERE share_id=?1 AND json_extract(json,'$.state')='pending'",[id],|row|row.get(0))?;
+        tx.execute(
             "INSERT INTO workspace_suggestions (share_id, id, json) VALUES (?1, ?2, ?3) \
              ON CONFLICT (share_id, id) DO UPDATE SET json = excluded.json",
             params![id, suggestion.id, serde_json::to_string(suggestion)?],
         )?;
-        Ok(())
+        self.finish_suggestions(tx, id, before, pending)
     }
 
-    /// The whole list in place of what was kept, in its order.
-    pub fn replace_suggestions(&self, id: &str, suggestions: &[Suggestion]) -> anyhow::Result<()> {
+    /// Merge against the latest copy while holding the writer's lock.
+    pub(crate) fn update_suggestions(
+        &self,
+        id: &str,
+        update: impl FnOnce(&[Suggestion]) -> Vec<Suggestion>,
+    ) -> anyhow::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let before = Self::workspace_size(&tx, id)?;
+        let held = Self::suggestions_in(&tx, id)?;
+        let pending = held
+            .iter()
+            .filter(|s| s.state == chauffeur_protocol::workspace_share::SuggestionState::Pending)
+            .count() as u32;
+        let suggestions = update(&held);
         tx.execute(
             "DELETE FROM workspace_suggestions WHERE share_id = ?1",
             params![id],
         )?;
-        for suggestion in suggestions {
+        for suggestion in &suggestions {
             tx.execute(
                 "INSERT OR IGNORE INTO workspace_suggestions (share_id, id, json) VALUES (?1, ?2, ?3)",
                 params![id, suggestion.id, serde_json::to_string(suggestion)?],
             )?;
         }
-        tx.commit()?;
-        Ok(())
+        self.finish_suggestions(tx, id, before, pending)
     }
 
     /// The comments, oldest first.
@@ -474,10 +656,14 @@ impl Store {
     }
 
     pub fn add_comment(&self, id: &str, comment: &ShareComment) -> anyhow::Result<()> {
-        self.conn.lock().unwrap().execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO workspace_comments (share_id, id, json) VALUES (?1, ?2, ?3)",
             params![id, comment.id, serde_json::to_string(comment)?],
         )?;
+        self.check_comments(&tx, id, "workspace_shares", 0)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -538,12 +724,10 @@ fn insert_events(
     events: &[EventEnvelope],
 ) -> anyhow::Result<usize> {
     let mut kept = 0;
+    let mut insert=tx.prepare_cached("INSERT OR IGNORE INTO workspace_events (share_id, chat_id, seq, json) VALUES (?1, ?2, ?3, ?4)")?;
     for event in events {
         let Some(seq) = event.seq else { continue };
-        kept += tx.execute(
-            "INSERT OR IGNORE INTO workspace_events (share_id, chat_id, seq, json) VALUES (?1, ?2, ?3, ?4)",
-            params![id, chat, seq, serde_json::to_string(event)?],
-        )?;
+        kept += insert.execute(params![id, chat, seq, serde_json::to_string(event)?])?;
     }
     Ok(kept)
 }
@@ -654,6 +838,81 @@ mod tests {
         let share = store.workspace_share("w1").unwrap().unwrap();
         assert!(share.stopped() && share.role_of(&who("carol@example.com", None)).is_none());
         assert_eq!(store.workspace_share("nope").unwrap(), None);
+    }
+
+    #[test]
+    fn existing_suggestions_are_counted_once_on_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("test.sqlite");
+        let store = Store::open(&db).unwrap();
+        store
+            .create_workspace_share("w1", &carol(), "w", &[], None, 1)
+            .unwrap();
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "DROP TRIGGER suggestion_in;
+           INSERT INTO workspace_suggestions(share_id,id,json) VALUES ('w1','s1','{}');",
+            )
+            .unwrap();
+        drop(store);
+        for _ in 0..2 {
+            let store = Store::open(&db).unwrap();
+            assert_eq!(store.open_shares(&carol().email).unwrap().1, 2);
+        }
+    }
+
+    #[test]
+    fn pending_suggestions_have_priority_and_count_toward_storage() {
+        for limit in [200, 1000] {
+            let mut store = Store::open_in_memory().unwrap();
+            store.member_domain = Some("example.com".into());
+            let owner = carol();
+            if limit == 1000 {
+                store
+                    .verified_domain(&owner.email.to_lowercase(), Some("example.com"))
+                    .unwrap();
+            }
+            store
+                .create_workspace_share("w1", &owner, "w", &[], None, 1)
+                .unwrap();
+            let make = |n: u64| Suggestion {
+                id: n.to_string(),
+                chat: "c".into(),
+                author: owner.clone(),
+                text: "idea".into(),
+                at: n,
+                state: SuggestionState::Pending,
+                decided_at: None,
+            };
+            let mut items = (0..limit).map(make).collect::<Vec<_>>();
+            if limit == 200 {
+                store.allowance = Some(crate::store::Allowance {
+                    bytes: 1,
+                    member_domain: None,
+                });
+                assert!(store.upsert_suggestion("w1", &make(0)).is_err());
+                assert_eq!(store.snapshot_bytes("w1").unwrap(), 0);
+                store.allowance = None;
+            }
+            store.update_suggestions("w1", |_| items.clone()).unwrap();
+            let bytes = store.snapshot_bytes("w1").unwrap();
+            assert!(bytes > 0);
+            assert_eq!(store.open_shares(&owner.email).unwrap().1, bytes);
+            assert!(store.upsert_suggestion("w1", &make(limit)).is_err());
+            assert_eq!(store.workspace_suggestions("w1").unwrap(), items);
+            items[2].state = SuggestionState::Sent;
+            items[4].state = SuggestionState::Dismissed;
+            store.update_suggestions("w1", |_| items.clone()).unwrap();
+            store.upsert_suggestion("w1", &make(limit)).unwrap();
+            items.remove(2);
+            items.push(make(limit));
+            assert_eq!(store.workspace_suggestions("w1").unwrap(), items);
+            store.update_suggestions("w1", |_| Vec::new()).unwrap();
+            assert_eq!(store.open_shares(&owner.email).unwrap().1, 0);
+        }
     }
 
     #[test]
@@ -773,6 +1032,35 @@ mod tests {
     }
 
     #[test]
+    fn history_reads_resume_in_order_across_pages() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .create_workspace_share("ab", &carol(), "a", &[], None, 1)
+            .unwrap();
+        let events = (0..603)
+            .map(|i| event("c", Some(i), "line"))
+            .collect::<Vec<_>>();
+        store.add_chat_events("ab", "c", &events).unwrap();
+        let mut all = Vec::new();
+        let mut after = None;
+        let mut pages = 0;
+        loop {
+            let (bytes, next) = store.event_page("ab", "c", after).unwrap();
+            all.extend(bytes);
+            pages += 1;
+            after = next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert!(pages >= 3);
+        assert_eq!(
+            serde_json::from_slice::<Vec<EventEnvelope>>(&all).unwrap(),
+            events
+        );
+    }
+
+    #[test]
     fn what_a_share_holds_follows_its_events_and_notes() {
         let store = Store::open_in_memory().unwrap();
         store
@@ -864,12 +1152,12 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(store.workspace_notes("w1").unwrap(), [note]);
+        assert_eq!(store.notes_page("w1", "").unwrap(), [note]);
 
         store.stop_workspace_share("w1", 2).unwrap();
         assert!(store.workspace_chats("w1").unwrap().is_empty());
         assert!(store.chat_events("w1", "c1").unwrap().is_empty());
-        assert!(store.workspace_notes("w1").unwrap().is_empty());
+        assert!(store.notes_page("w1", "").unwrap().is_empty());
         assert!(store.workspace_suggestions("w1").unwrap().is_empty());
         assert!(store.workspace_comments("w1").unwrap().is_empty());
     }
@@ -891,6 +1179,98 @@ mod tests {
         store
             .change_workspace_notes("w1", &[note("b.md", "b2")], &["a.md".into()])
             .unwrap();
-        assert_eq!(store.workspace_notes("w1").unwrap(), [note("b.md", "b2")]);
+        assert_eq!(store.notes_page("w1", "").unwrap(), [note("b.md", "b2")]);
+        // They are read by pages: what is loaded whole is their names, and the rest.
+        let names = "b.md".len() as u64;
+        assert_eq!(store.snapshot_bytes("w1").unwrap(), names);
+        store.set_workspace_chats("w1", &[chat("c1")]).unwrap();
+        assert!(store.snapshot_bytes("w1").unwrap() > names);
+    }
+
+    #[test]
+    fn an_outside_owner_s_notes_hold_16_mb_together_however_they_come() {
+        const MB: usize = 1024 * 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("shares.sqlite")).unwrap();
+        store.member_domain = Some("example.com".into());
+        store
+            .verified_domain("carol@example.com", Some("example.com"))
+            .unwrap();
+        for (id, email) in [("out", "dan@gmail.com"), ("team", "carol@example.com")] {
+            let owner = CommentAuthor {
+                name: "Owner".into(),
+                email: email.into(),
+            };
+            store
+                .create_workspace_share(id, &owner, "a", &[], None, 1)
+                .unwrap();
+        }
+        // Weighs `mb`, its path included.
+        let note = |path: &str, mb: usize| SharedNote {
+            path: path.into(),
+            text: "x".repeat(mb * MB - path.len() - 100),
+            modified_ms: 1,
+        };
+        let push = |id: &str, changed: &[SharedNote], removed: &[&str]| {
+            let removed: Vec<String> = removed.iter().map(|path| path.to_string()).collect();
+            store
+                .change_workspace_notes(id, changed, &removed)
+                .map_err(|error| error.to_string())
+        };
+        for i in 0..16 {
+            push("out", &[note(&format!("{i:02}.md"), 1)], &[]).unwrap();
+        }
+        let kept = store.note_paths("out", "").unwrap();
+        let log = dir.path().join("shares.sqlite-wal");
+        let written = || std::fs::metadata(&log).unwrap().modified().unwrap();
+        let before = written();
+        let many: Vec<_> = (0..9).map(|i| note(&format!("new{i}.md"), 1)).collect();
+        assert!(push("out", &many, &[]).is_err());
+        assert_eq!(written(), before, "it is refused before the disk takes any");
+        let why = push("out", &[note("new.md", 1)], &[]).unwrap_err();
+        assert_eq!(
+            why,
+            "Guests get no new notes: yours take 17.0 MB, more than the 16 MB a share holds; \
+             delete some, or move them out of the notes folder"
+        );
+        // One that grows, a long name, a name given twice to make room: no way around it.
+        assert!(push("out", &[note("00.md", 2)], &[]).is_err());
+        let name = SharedNote {
+            text: String::new(),
+            ..note(&format!("{}.md", "n".repeat(MB / 2)), 1)
+        };
+        assert!(push("out", &[name], &[]).is_err());
+        let two = [note("a.md", 1), note("b.md", 1)];
+        assert!(push("out", &two, &["00.md", "00.md"]).is_err());
+        assert_eq!(store.note_paths("out", "").unwrap(), kept);
+        push("out", &two, &["00.md", "01.md"]).unwrap();
+
+        // Their names hold 1 MB together, as a page gets them all at once.
+        let kept = store.note_paths("out", "").unwrap();
+        store.change_workspace_notes("out", &[], &kept).unwrap();
+        let long = |name: &str| SharedNote {
+            path: format!("{}/{name}.md", "d".repeat(MB / 2 - 5)),
+            text: String::new(),
+            modified_ms: 1,
+        };
+        push("out", &[long("a"), long("b")], &[]).unwrap();
+        let why = push("out", &[note("c.md", 1)], &[]).unwrap_err();
+        assert_eq!(
+            why,
+            "Guests get no new notes: the names of yours take 1.1 MB, more than the 1 MB a share \
+             holds; delete some, or move them out of the notes folder"
+        );
+        // A note that changes, or takes another's place, needs no more.
+        push("out", &[note(&long("a").path, 1)], &[]).unwrap();
+        push("out", &[long("c")], &[&long("a").path]).unwrap();
+        push("team", &[long("a"), long("b"), long("c")], &[]).unwrap();
+
+        for i in 0..18 {
+            push("team", &[note(&format!("{i:02}.md"), 1)], &[]).unwrap();
+        }
+        // Over the limit already, from before it: they still shrink.
+        store.verified_domain("carol@example.com", None).unwrap();
+        assert!(push("team", &[note("new.md", 1)], &[]).is_err());
+        push("team", &[], &["00.md"]).unwrap();
     }
 }
