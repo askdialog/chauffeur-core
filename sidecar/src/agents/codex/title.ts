@@ -1,10 +1,10 @@
 // Ephemeral naming turns through the user's Codex login, used when Claude cannot answer.
 
-import { plainText } from "./directives.ts";
 import { homedir } from "node:os";
 import type { AgentRetitleParams } from "../../protocol.ts";
 import type { Logger } from "../../log.ts";
 import { INSTRUCTIONS, cleanTitle, request, retitleRequest } from "../title.ts";
+import { plainText } from "./directives.ts";
 import { probeCodex } from "./models.ts";
 import type { Model } from "./protocol.ts";
 import type { CodexSessionDeps } from "./session.ts";

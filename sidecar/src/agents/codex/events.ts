@@ -8,11 +8,11 @@
 // tells the model and sends no item at all (only its PreToolUse hook's `hook/completed`), so the
 // chat shows the retry with escalated permissions, not the refused attempt.
 
-import { DirectiveStream, plainText } from "./directives.ts";
 import { splitCommands } from "../../guard/worktree-guard.ts";
 import { DELEGATE_TOOL } from "../delegate-tool.ts";
 import type { ChatEvent, ImageInput, JsonValue, ModelUnavailable, TurnOutcome } from "../../protocol.ts";
 import { notice, TOOL_OUTPUT_LIMIT, toolImages, toolOutput, truncate, withImages } from "../claude/events.ts";
+import { DirectiveStream, plainText } from "./directives.ts";
 import type { FileUpdateChange, ServerNotification, ThreadItem, TokenUsageBreakdown, Turn } from "./protocol.ts";
 import { estimateTokenCost } from "./pricing.ts";
 

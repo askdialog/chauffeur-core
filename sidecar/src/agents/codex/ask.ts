@@ -1,12 +1,12 @@
 // One question in one turn (`agent.ask`) through the user's Codex login: an ephemeral, read-only
 // thread without tools, on the model and effort the user chose (Codex's defaults otherwise).
 
-import { plainText } from "./directives.ts";
 import { homedir } from "node:os";
 import { ErrorCode, type AgentAskParams } from "../../protocol.ts";
 import type { Logger } from "../../log.ts";
 import { RpcError } from "../../rpc/peer.ts";
 import type { TurnError } from "./generated/v2/TurnError.ts";
+import { plainText } from "./directives.ts";
 import { probeCodex } from "./models.ts";
 import { threadModel } from "./options.ts";
 import type { CodexSessionDeps } from "./session.ts";

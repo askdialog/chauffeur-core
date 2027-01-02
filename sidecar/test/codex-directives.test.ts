@@ -22,6 +22,23 @@ test("only standalone directives outside Markdown code change at every split poi
   }
 });
 
+test("several directives on one line change together, and stay when words follow them", () => {
+  expect(plainText(`Done.\n${action} ::git-push{cwd="/tmp" branch="main"}\n${marker} ${action}`)).toBe(`Done.\n${title}`);
+  for (const line of [`${action} ${marker} then`, `${action} ::something-else{}`, `${action} ::git-pu`]) expect(plainText(line)).toBe(line);
+});
+
+test("a lone backtick no longer hides the directives of the next paragraphs", () => {
+  expect(plainText(`Quote it with \`.\n\n${marker}`)).toBe(`Quote it with \`.\n\n${title}`);
+});
+
+test("a message of silent directives alone sends no blank text while it arrives", () => {
+  const mapper = new CodexEventMapper();
+  const text = `${action}\n\n::git-push{cwd="/tmp"}\n`;
+  const push = (delta: string) => mapper.map({ method: "item/agentMessage/delta", params: { ...ids, itemId: "a", delta } });
+  for (const char of text) expect(push(char)).toEqual([]);
+  expect(push("Pushed")).toMatchObject([{ type: "text_delta", text: "\nPushed" }]);
+});
+
 test("deltas hold only possible directives and never show their syntax", () => {
   const mapper = new CodexEventMapper();
   const push = (delta: string) => mapper.map({ method: "item/agentMessage/delta", params: { ...ids, itemId: "a", delta } });
