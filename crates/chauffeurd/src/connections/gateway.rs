@@ -179,19 +179,33 @@ async fn proxy(
         if response.status() != StatusCode::UNAUTHORIZED {
             break response;
         }
+        // A fresh token can still lack permission for this particular action.
+        // Leave the grant available to every other request and session.
+        if replayed {
+            let message = format!(
+                "{} refused this request. Try another action, or ask the user to reconnect it in Chauffeur, Settings › Connections.",
+                tool.name
+            );
+            let changed = {
+                let mut state = service.state.lock().unwrap();
+                if state.tool.status == Status::On && state.tool.error.as_ref() != Some(&message) {
+                    state.tool.error = Some(message.clone());
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                hub.publish(false);
+            }
+            return Ok(request_error(request, message));
+        }
         // Another request may already have replaced this exact token.
         let mut credentials = service.credentials.lock().await;
         if let Some(current) = credentials.as_mut()
             && current.access.as_ref().is_some_and(|a| a.value == access)
         {
-            if replayed {
-                hub.expire(service, &mut credentials).await
-            } else {
-                current.access = None
-            }
-        }
-        if replayed {
-            return Ok(signed_out(service, request));
+            current.access = None;
         }
         replayed = true;
     };
@@ -215,18 +229,24 @@ async fn proxy(
     {
         permit.sessions.lock().unwrap().remove(sid);
     }
-    if request["method"] == "tools/call" {
+    {
         let mut state = service.state.lock().unwrap();
-        state.tool.last_used = Some(ToolUseInfo {
-            at: crate::store::now(),
-            workspace,
-        });
-        if state
-            .last_event
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
-        {
-            state.last_event = Some(std::time::Instant::now());
-            drop(state);
+        let mut publish = state.tool.status == Status::On && state.tool.error.take().is_some();
+        if request["method"] == "tools/call" {
+            state.tool.last_used = Some(ToolUseInfo {
+                at: crate::store::now(),
+                workspace,
+            });
+            if state
+                .last_event
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+            {
+                state.last_event = Some(std::time::Instant::now());
+                publish = true;
+            }
+        }
+        drop(state);
+        if publish {
             hub.publish(false);
         }
     }
@@ -269,6 +289,10 @@ fn signed_out(service: &Service, request: &Value) -> Response {
         "{} is signed out. The user can reconnect it in Chauffeur, Settings › Connections. Go on with what does not need it.",
         service.tool().name
     );
+    request_error(request, message)
+}
+
+fn request_error(request: &Value, message: String) -> Response {
     let mut reply = json!({"jsonrpc":"2.0","id":request["id"]});
     if request["method"] == "tools/call" {
         reply["result"] = json!({"isError":true,"content":[{"type":"text","text":message}]});

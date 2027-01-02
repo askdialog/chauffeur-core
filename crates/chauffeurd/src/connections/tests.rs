@@ -18,6 +18,7 @@ struct Fake {
     redirect: Mutex<String>,
     challenge: Mutex<String>,
     failures: AtomicUsize,
+    temporary: AtomicBool,
     requests: AtomicUsize,
     scope: Mutex<String>,
     refreshes: AtomicUsize,
@@ -108,6 +109,13 @@ impl Fake {
         assert_eq!(p["resource"], format!("{}/mcp", self.root));
         assert_eq!(p["client_id"], "test-client");
         let n = if p["grant_type"] == "refresh_token" {
+            if self.temporary.swap(false, SeqCst) {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"error":"invalid_client"})),
+                )
+                    .into_response();
+            }
             let n = self.refreshes.fetch_add(1, SeqCst);
             assert_eq!(p["refresh_token"], refresh(n));
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -694,13 +702,29 @@ async fn one_rejection_replays_once_and_two_leave_the_agent_connected() {
     let result = f.rpc(&c, "tools/call", "edit", false).await;
     assert_eq!(result["result"]["isError"], true);
     assert_eq!(f.fake.requests.load(SeqCst), 4);
-    assert_eq!(f.hub.tools()[0].status, Status::Expired);
+    let tool = f.hub.tools().remove(0);
+    assert_eq!(tool.status, Status::On);
+    assert_eq!(
+        tool.error.as_deref(),
+        result["result"]["content"][0]["text"].as_str()
+    );
+    assert!(tool.error.unwrap().contains("refused this request"));
+    assert!(
+        vault::load(&f.hub.secrets, &f.hub.services[0].key())
+            .unwrap()
+            .is_some()
+    );
+    f.fake.failures.store(2, SeqCst);
     assert!(
         f.rpc(&c, "ping", "", false).await["error"]["message"]
             .as_str()
             .unwrap()
             .contains("Settings")
     );
+    let other = f.session(true).await;
+    assert!(f.rpc(&other, "ping", "", false).await["result"].is_object());
+    assert!(f.hub.tools()[0].error.is_none());
+    assert_eq!(f.fake.refreshes.load(SeqCst), 4);
 }
 
 #[tokio::test]
@@ -897,4 +921,16 @@ async fn a_disconnected_service_explains_how_to_continue_without_starting_agent_
     let r = f.request(&wrong, "ping", "").send().await.unwrap();
     assert_eq!(r.status(), 403);
     assert!(!r.headers().contains_key("www-authenticate"));
+}
+
+#[tokio::test]
+async fn a_token_endpoint_error_other_than_invalid_grant_keeps_the_grant() {
+    let (f, c) = Fixture::online().await;
+    f.fake.temporary.store(true, SeqCst);
+    assert_eq!(
+        f.request(&c, "ping", "").send().await.unwrap().status(),
+        502
+    );
+    assert_eq!(f.hub.tools()[0].status, Status::On);
+    assert!(f.rpc(&c, "ping", "", false).await["result"].is_object());
 }

@@ -323,29 +323,21 @@ impl Grant {
         ];
         fields.extend_from_slice(extra);
         let response = client
-            .post(endpoint(&self.token).ok_or(Expired)?)
+            .post(endpoint(&self.token).ok_or(Temporary)?)
             .form(&fields)
             .timeout(Duration::from_secs(20))
             .send()
             .await
             .map_err(|_| Temporary)?;
         if !response.status().is_success() {
-            let status = response.status().as_u16();
             let body = read::<serde_json::Value>(response)
                 .await
                 .unwrap_or_default();
-            return Err(
-                if matches!(status, 400 | 401 | 403)
-                    && !matches!(
-                        body["error"].as_str(),
-                        Some("temporarily_unavailable" | "server_error")
-                    )
-                {
-                    Expired
-                } else {
-                    Temporary
-                },
-            );
+            return Err(if body["error"] == "invalid_grant" {
+                Expired
+            } else {
+                Temporary
+            });
         }
         let tokens: Tokens = read(response).await.ok_or(Temporary)?;
         let mut grant = self.clone();
@@ -353,7 +345,7 @@ impl Grant {
             grant.refresh = refresh
         }
         if grant.refresh.is_empty() || tokens.access_token.is_empty() {
-            return Err(Expired);
+            return Err(Temporary);
         }
         let ttl = tokens.expires_in.unwrap_or(3600).min(86400);
         Ok((
