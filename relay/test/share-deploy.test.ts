@@ -12,11 +12,32 @@ const registry = "europe-west1-docker.pkg.dev/acme/chauffeur/design-share";
 const [failing, earlier] = ["f", "e"].map((digit) => `${registry}@sha256:${digit.repeat(64)}`) as [string, string];
 const client = (n: number) => `${n}-a.apps.googleusercontent.com`;
 
+/** What a deployment may leave out: its name on the VM, what is in place, another value. */
+const settings: Record<string, [name: string, inPlace: string, other: string]> = {
+  SHARE_WORKSPACE_HOST: ["workspace-domain", "share.example.com", "work.example.com"],
+  SHARE_REDIRECT_HOST: ["redirect-domain", "old.example.org", "older.example.org"],
+  SHARE_COOKIE_DOMAIN: ["cookie-domain", "example.com", "example.com"],
+  SHARE_DOMAIN: ["member-domain", "example.com", "other.example"],
+  SHARE_SITE_URL: ["site-url", "https://site.example.com", "https://site.example.com/new"],
+  SHARE_MAIL_ROLE_ARN: ["mail-role-arn", "arn:aws:iam::123456789012:role/share-mail", "arn:aws:iam::123456789012:role/other"],
+  SHARE_MAIL_FROM: ["mail-from", "share@example.com", "other@example.com"],
+  SHARE_MAIL_FROM_NAME: ["mail-from-name", "The team's shares", "Shares"],
+  SHARE_GOOGLE_PUBLIC_CLIENT_ID: ["google-public-client-id", client(3), client(4)],
+  SHARE_OUTSIDE_STORAGE_MB: ["outside-storage-mb", "5000", "6000"],
+  SHARE_OUTSIDE_INVITATIONS_PER_DAY: ["outside-invitations-per-day", "20", "0"],
+  SHARE_CONTACT: ["contact", "abuse@example.com", "help@example.com"],
+  SHARE_TERMS_URL: ["terms-url", "https://site.example.com/terms", "https://site.example.com/rules"],
+  SHARE_PRIVACY_URL: ["privacy-url", "https://site.example.com/privacy", "https://site.example.com/data"],
+};
+
 const gcloud = `#!/bin/bash
 echo "gcloud $*" >> "$LOG"
 value() { for arg in "\${@:2}"; do [[ "$arg" != "--$1="* ]] || printf '%s' "\${arg#--$1=}"; done; }
 case "$*" in
-  "compute instances describe"*) cat "$META/chauffeur-share-image" ;;
+  "compute instances describe"*)
+    line="" bar=""
+    for key in $(value format "$@" | grep -o 'metadata\\.items\\.[a-z-]*'); do line+="$bar$(cat "$META/\${key##*.}" 2>/dev/null)"; bar="|"; done
+    printf '%s\n' "$line" ;;
   "compute instances add-metadata"*) given=$(value metadata "$@"); IFS=, read -ra pairs <<< "$given"; for pair in "\${pairs[@]}"; do printf '%s' "\${pair#*=}" > "$META/\${pair%%=*}"; done ;;
   "compute instances remove-metadata"*) rm "$META/$(value keys "$@")" ;;
   "compute ssh"*) PATH="$VM:$PATH" bash -c "$(value command "$@")" ;;
@@ -58,8 +79,8 @@ async function project() {
   await writeFile(at("log"), "");
   for (const [key, value] of Object.entries({
     "project-id": "acme", "chauffeur-relay-domain": "relay.example.com", "chauffeur-relay-secret": "relay-admin", "chauffeur-relay-artifact": "gs://acme/relay.tar.gz", "chauffeur-relay-sha256": "1".repeat(64),
-    "chauffeur-share-image": failing, "chauffeur-share-domain": "design.example.com", "chauffeur-share-workspace-domain": "share.example.com", "chauffeur-share-redirect-domain": "old.example.org",
-    "chauffeur-share-daemon-client-id": client(1), "chauffeur-share-web-client-id": client(2), "chauffeur-share-session-secret": "chauffeur-share-session-key", "chauffeur-share-member-domain": "example.com",
+    "chauffeur-share-image": failing, "chauffeur-share-domain": "design.example.com", "chauffeur-share-daemon-client-id": client(1), "chauffeur-share-web-client-id": client(2), "chauffeur-share-session-secret": "chauffeur-share-session-key",
+    ...Object.fromEntries(Object.values(settings).map(([name, inPlace]) => [`chauffeur-share-${name}`, inPlace])),
   })) await writeFile(at(`metadata/${key}`), value);
   const run = async (command: string[], env: Record<string, string> = {}) => {
     const child = Bun.spawn(command, {
@@ -73,18 +94,44 @@ async function project() {
   return { at, run, metadata, log: async () => (await readFile(at("log"), "utf8")).trim().split("\n") };
 }
 
-for (const [domain, kept] of [[undefined, "example.com"], ["", ""], ["other.example", "other.example"]] as const) {
-  test(`a deployment with SHARE_DOMAIN ${domain === undefined ? "unset" : `"${domain}"`} leaves "${kept}" as the members' domain, and says which image it replaces`, async () => {
-    const { run, metadata } = await project();
-    const { code, said } = await run(["bash", join(service, "deploy/gcp.sh"), "design.example.com", "share.example.com"], {
-      GCP_PROJECT: "acme", GCP_REGION: "europe-west1", SHARE_GOOGLE_DAEMON_CLIENT_ID: client(1), SHARE_GOOGLE_WEB_CLIENT_ID: client(2), ...(domain !== undefined && { SHARE_DOMAIN: domain }),
-    });
-    expect(code, said).toBe(0);
-    expect(await metadata("chauffeur-share-member-domain")).toBe(kept);
-    expect(said.includes("Clearing SHARE_DOMAIN")).toBe(domain === "");
-    expect(said).toContain(`The image in service until now. Note it: going back to it needs this name (deploy/rollback.md).\n  ${failing}\n`);
-  }, 30_000);
+/** Deploys with what every deployment gives, and `given`. */
+function deploy({ run }: Awaited<ReturnType<typeof project>>, given: Record<string, string>, host = "design.example.com") {
+  const needed = { GCP_PROJECT: "acme", GCP_REGION: "europe-west1", SHARE_GOOGLE_DAEMON_CLIENT_ID: client(1), SHARE_GOOGLE_WEB_CLIENT_ID: client(2) };
+  return run(["bash", join(service, "deploy/gcp.sh"), host], { ...needed, ...given });
 }
+
+test("a deployment leaves every setting it is not given, changes those it is given, and clears one only when told to", async () => {
+  const vm = await project();
+  const names = Object.keys(settings);
+  const held = async () => Object.fromEntries(await Promise.all(names.map(async (name) => [name, await vm.metadata(`chauffeur-share-${settings[name]![0]}`)])));
+  const each = (value: (name: string) => string) => Object.fromEntries(names.map((name) => [name, value(name)]));
+
+  const silent = await deploy(vm, {});
+  expect(silent.code, silent.said).toBe(0);
+  expect(await held()).toEqual(each((name) => settings[name]![1]));
+  expect(silent.said).not.toContain("Clearing");
+  expect(silent.said).toContain(`The image in service until now. Note it: going back to it needs this name (deploy/rollback.md).\n  ${failing}\n`);
+  expect(silent.said).toContain("DNS: an A record for share.example.com");
+
+  const other = each((name) => settings[name]![2]);
+  const changed = await deploy(vm, other);
+  expect(changed.code, changed.said).toBe(0);
+  expect(await held()).toEqual(other);
+
+  const emptied = await deploy(vm, each(() => ""));
+  expect(emptied.code, emptied.said).toBe(0);
+  expect(await held()).toEqual(each(() => ""));
+  for (const name of names) expect(emptied.said).toContain(`Clearing ${name}\n`);
+}, 60_000);
+
+test("a deployment that what is in place does not allow is refused before anything changes", async () => {
+  const vm = await project();
+  const { code, said } = await deploy(vm, {}, "design.other.test");
+  expect(code).toBe(1);
+  expect(said).toContain("SHARE_COOKIE_DOMAIN is a parent domain of design.other.test and share.example.com");
+  expect(await vm.metadata("chauffeur-share-domain")).toBe("design.example.com");
+  expect((await vm.log()).filter((line) => !line.includes("instances describe"))).toEqual([]);
+}, 30_000);
 
 test("rollback.md is followed as it is written, and nobody else gets in before the checks", async () => {
   const { at, run, metadata, log } = await project();
