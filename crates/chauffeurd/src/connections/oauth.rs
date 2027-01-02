@@ -107,11 +107,15 @@ async fn fetch<T: DeserializeOwned>(client: &Client, urls: &[String]) -> Option<
     None
 }
 
-async fn discover(client: &Client, service: &Service) -> Option<(Metadata, Resource)> {
+async fn discover(
+    client: &Client,
+    service: &Service,
+) -> Option<(Metadata, Resource, Option<String>)> {
     let url = endpoint(&service.url)?;
     let root = url.origin().ascii_serialization();
     let path = url.path();
     let mut urls = Vec::new();
+    let mut scope = None;
     if let Ok(challenge) = client
         .get(url.clone())
         .header("accept", "text/event-stream")
@@ -123,12 +127,22 @@ async fn discover(client: &Client, service: &Service) -> Option<(Metadata, Resou
             .headers()
             .get("www-authenticate")
             .and_then(|v| v.to_str().ok())
-        && let Some((_, rest)) = value.split_once("resource_metadata=\"")
-        && let Some((location, _)) = rest.split_once('"')
-        && let Some(metadata) = endpoint(location)
-        && metadata.origin() == url.origin()
     {
-        urls.push(location.to_owned());
+        let parameters = value.strip_prefix("Bearer ").unwrap_or(value);
+        for pair in parameters.split(',') {
+            let Some((key, value)) = pair.trim().split_once('=') else {
+                continue;
+            };
+            let value = value.trim().trim_matches('"');
+            if key.eq_ignore_ascii_case("scope") && !value.is_empty() {
+                scope = Some(value.to_owned());
+            }
+            if key.eq_ignore_ascii_case("resource_metadata")
+                && endpoint(value).is_some_and(|metadata| metadata.origin() == url.origin())
+            {
+                urls.push(value.to_owned());
+            }
+        }
     }
     urls.push(format!("{root}/.well-known/oauth-protected-resource{path}"));
     urls.push(format!("{root}/.well-known/oauth-protected-resource"));
@@ -158,7 +172,29 @@ async fn discover(client: &Client, service: &Service) -> Option<(Metadata, Resou
     {
         return None;
     }
-    Some((server, resource))
+    Some((server, resource, scope))
+}
+
+fn requested_scope(
+    level: ConnectionLevel,
+    challenge: Option<String>,
+    resource: Option<Vec<String>>,
+    server: Option<Vec<String>>,
+) -> Option<String> {
+    // The authorization server can advertise administrative scopes unrelated to MCP.
+    if level == ConnectionLevel::Read {
+        for scopes in [&resource, &server].into_iter().flatten() {
+            let reads: Vec<_> = scopes
+                .iter()
+                .filter(|s| *s == "read" || s.ends_with(":read"))
+                .map(String::as_str)
+                .collect();
+            if !reads.is_empty() {
+                return Some(reads.join(" "));
+            }
+        }
+    }
+    challenge.or_else(|| resource.filter(|s| !s.is_empty()).map(|s| s.join(" ")))
 }
 
 pub(super) async fn start(
@@ -166,7 +202,7 @@ pub(super) async fn start(
     service: &Service,
     level: ConnectionLevel,
 ) -> Option<Login> {
-    let (meta, resource) = discover(client, service).await?;
+    let (meta, resource, challenge) = discover(client, service).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await.ok()?;
     let redirect = format!("http://{}/callback", listener.local_addr().ok()?);
     let registration = json!({
@@ -202,23 +238,13 @@ pub(super) async fn start(
         ),
         ("resource", &service.url),
     ]);
-    let scopes = resource
-        .scopes_supported
-        .or(meta.scopes_supported)
-        .unwrap_or_default();
-    let reads: Vec<_> = scopes
-        .iter()
-        .filter(|s| *s == "read" || s.ends_with(":read"))
-        .cloned()
-        .collect();
-    let scopes = if level == ConnectionLevel::Read && !reads.is_empty() {
-        reads
-    } else {
-        scopes
-    };
-    if !scopes.is_empty() {
-        url.query_pairs_mut()
-            .append_pair("scope", &scopes.join(" "));
+    if let Some(scope) = requested_scope(
+        level,
+        challenge,
+        resource.scopes_supported,
+        meta.scopes_supported,
+    ) {
+        url.query_pairs_mut().append_pair("scope", &scope);
     }
     Some(Login {
         url: url.into(),
@@ -363,5 +389,39 @@ impl Grant {
                 .send()
                 .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn read_scopes_prefer_the_resource_then_server_then_write_fallback() {
+        let select = |level, resource: &str, server: &str| {
+            requested_scope(
+                level,
+                Some("basic".into()),
+                Some(vec![resource.into()]),
+                Some(vec![server.into()]),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            select(ConnectionLevel::Read, "issues:read", "read"),
+            "issues:read"
+        );
+        assert_eq!(select(ConnectionLevel::Read, "write", "read"), "read");
+        assert_eq!(select(ConnectionLevel::Read, "write", "admin"), "basic");
+        assert_eq!(select(ConnectionLevel::Write, "write", "admin"), "basic");
+        assert_eq!(
+            requested_scope(
+                ConnectionLevel::Write,
+                None,
+                Some(vec!["write".into()]),
+                Some(vec!["admin".into()])
+            )
+            .unwrap(),
+            "write"
+        );
     }
 }

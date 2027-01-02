@@ -17,6 +17,7 @@ struct Fake {
     root: String,
     redirect: Mutex<String>,
     challenge: Mutex<String>,
+    scope: Mutex<String>,
     refreshes: AtomicUsize,
     refused: AtomicBool,
     writes: AtomicUsize,
@@ -87,7 +88,10 @@ async fn serve(
             StatusCode::UNAUTHORIZED,
             [(
                 "www-authenticate",
-                format!("Bearer resource_metadata=\"{root}/meta\""),
+                format!(
+                    "Bearer resource_metadata=\"{root}/meta\"{}",
+                    fake.scope.lock().unwrap()
+                ),
             )],
         )
             .into_response(),
@@ -241,14 +245,12 @@ impl Fixture {
             .await
             .unwrap();
         let url = result.url.unwrap();
-        assert_eq!(
-            pairs(url.split_once('?').unwrap().1)["scope"],
-            if level == ConnectionLevel::Read {
+        if level == ConnectionLevel::Read {
+            assert_eq!(
+                pairs(url.split_once('?').unwrap().1)["scope"],
                 "read data:read"
-            } else {
-                "read data:read write"
-            }
-        );
+            );
+        }
         self.finish(url).await;
     }
 
@@ -617,4 +619,22 @@ async fn a_rotated_token_that_cannot_be_saved_never_reaches_mcp() {
     assert_eq!(result.status(), 401);
     assert_eq!(f.fake.refreshes.load(SeqCst), 1);
     assert_eq!(f.fake.writes.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn write_uses_the_challenge_and_never_asks_for_every_server_scope() {
+    let f = Fixture::new().await;
+    for (challenge, expected) in [
+        ("", None),
+        (", scope=\"issues write\"", Some("issues write")),
+    ] {
+        *f.fake.scope.lock().unwrap() = challenge.into();
+        let url = f.hub.connect("fake", ConnectionLevel::Write).await.unwrap();
+        assert_eq!(
+            pairs(url.split_once('?').unwrap().1)
+                .get("scope")
+                .map(String::as_str),
+            expected
+        );
+    }
 }
