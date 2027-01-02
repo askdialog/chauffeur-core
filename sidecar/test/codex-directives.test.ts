@@ -35,6 +35,9 @@ test("a fence after a lone backtick still opens a code block, and its end closes
   const text = ["Quote ` here.", "```", "", action, "```", action, marker].join("\n");
   expect(plainText(text)).toBe(["Quote ` here.", "```", "", action, "```", title].join("\n"));
   expect(plainText(["```not a fence```", marker].join("\n"))).toBe(["```not a fence```", title].join("\n"));
+  for (const bullet of ["- ~~~", "1. ~~~", "- * ~~~"]) {
+    expect(plainText([bullet, "  " + action, "  ~~~", marker].join("\n"))).toBe([bullet, "  " + action, "  ~~~", title].join("\n"));
+  }
 });
 
 test("a line of very many directives costs each delta its own share only", () => {

@@ -95,7 +95,8 @@ export class DirectiveStream {
 
   /** Keeps track of the code the next line is in: a fenced block, or inline code over several lines. */
   private markCode(line: string): void {
-    const fence = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(line)?.[1];
+    // A block may open right after a list's bullet or number.
+    const fence = /^ {0,3}(?:(?:[-*+]|\d{1,9}[.)]) +)*(`{3,}(?=[^`]*$)|~{3,})/.exec(line)?.[1];
     if (this.fence) {
       if (fence?.startsWith(this.fence) && line.trim() === fence) this.fence = "";
     } else if (fence || !line.trim()) {
