@@ -325,8 +325,9 @@ export function buildClaudeOptions(params: SessionStartParams, deps: OptionDeps)
   if (deps.connections) {
     const { servers, denied, rules } = deps.connections;
     options.mcpServers = { ...options.mcpServers, ...servers };
-    // Their tokens go in over the input: any program of this machine reads a command line.
-    options.mcpServersDelivery = "initialize";
+    // Any program of this machine reads a command line: their tokens go in over the input, and so does
+    // the command of a program of the user's that is refused, which may hold a key.
+    options.mcpServersDelivery = options.settingsDelivery = "initialize";
     settings.deniedMcpServers = [...(settings.deniedMcpServers ?? []), ...denied];
     for (const kind of ["allow", "ask", "deny"] as const) addRules(settings, kind, rules[kind]);
   }

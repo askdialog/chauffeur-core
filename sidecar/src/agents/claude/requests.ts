@@ -6,7 +6,7 @@ import type { JsonValue, Question, RequestAgent } from "../../protocol.ts";
 import type { Outcome, PendingRequests } from "../pending.ts";
 import type { Connected } from "./connections.ts";
 import { CHAUFFEUR_TOOL_RULES } from "./options.ts";
-import { type AlwaysAllow, AlwaysAllowed, alwaysAllow, alwaysConnected, ruleCovers, ruleText } from "./always.ts";
+import { type AlwaysAllow, AlwaysAllowed, alwaysAllow, alwaysConnected, ruleCovers } from "./always.ts";
 
 export const ASK_USER_QUESTION = "AskUserQuestion";
 
@@ -35,7 +35,8 @@ export function claudeCanUseTool(
     // delegated chat asks for what its own agent does (delegate-tool.ts), and `session_ensure`
     // asks the user to log in through the daemon (session-tool.ts); the board is the agent's to
     // keep (board-tools.ts).
-    const connection = connected?.(options.mcpServer);
+    const { mcpServer: server } = options;
+    const connection = connected?.(server);
     if (CHAUFFEUR_TOOL_RULES.includes(toolName) || connection?.reads_only) {
       return { behavior: "allow", updatedInput: input };
     }
@@ -55,7 +56,11 @@ export function claudeCanUseTool(
     // Claude Code asks again in plan mode whatever the session's rules say: the chat's own answer.
     if (always.covering(toolName, input)) return { behavior: "allow", updatedInput: input };
     // Claude Code says when a lasting rule would grant more than this call: allowed once then.
-    const remember = options.suppressAlwaysAllowRule ? undefined : connection ? alwaysConnected(toolName) : alwaysAllow(toolName, input, options.suggestions);
+    const remember = options.suppressAlwaysAllowRule
+      ? undefined
+      : server && connection
+        ? alwaysConnected(toolName, server.name, connection)
+        : alwaysAllow(toolName, input, options.suggestions);
     const outcome = await requests.ask(
       "permission",
       (requestId) => ({
@@ -71,14 +76,14 @@ export function claudeCanUseTool(
         signal: options.signal,
         outlivesTurn,
         subject: { toolName, input },
-        resolution: (o) => (remember && o.type === "allow" && o.always ? { rules: remember.rules.map(ruleText) } : {}),
+        resolution: (o) => (remember && o.type === "allow" && o.always ? { rules: remember.offered.map(({ rule }) => rule) } : {}),
       },
     );
     if (remember && outcome.type === "allow" && outcome.always) {
       always.add(remember.rules);
       requests.allowCovered((call) => {
-        const rule = remember.rules.find((r) => ruleCovers(r, call.toolName, call.input));
-        return rule && [ruleText(rule)];
+        const { rule } = remember.offered[remember.rules.findIndex((r) => ruleCovers(r, call.toolName, call.input))] ?? {};
+        return rule === undefined ? undefined : [rule];
       });
     }
     return permissionResult(outcome, input, remember);

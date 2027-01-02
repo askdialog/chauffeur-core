@@ -49,7 +49,7 @@ import { claudeDesignBrowser, claudeRepoTools } from "./repo-tools.ts";
 import { proposesRunCommands } from "../run-command-tool.ts";
 import { DESIGN_BROWSER } from "../design-browser.ts";
 import { claudePlaywright } from "../../browser/user-playwright.ts";
-import { claudeConnections, connectedTo } from "./connections.ts";
+import { claudeConnections, type Connected, connectedTo } from "./connections.ts";
 import { PendingRequests } from "../pending.ts";
 import { AlwaysAllowed } from "./always.ts";
 import { claudeCanUseTool } from "./requests.ts";
@@ -234,6 +234,8 @@ export class ClaudeSession implements AgentSession {
   /** The environment Claude Code was started with: an MCP server's `${VAR}` is checked in it. */
   private agentEnv: Record<string, string | undefined> = {};
   private readonly declarations = new Map<string, Declaration | undefined>();
+  /** Tells the tools connected once for every agent among the session's servers. */
+  private connected: Connected | undefined;
   /** Told the daemon once that Claude Code refused its credentials. */
   private accountLost = false;
 
@@ -286,7 +288,7 @@ export class ClaudeSession implements AgentSession {
       if (this.state !== "starting") throw new RpcError(ErrorCode.UNAVAILABLE, "the session was stopped while starting");
       const userConfig = { env: { ...this.deps.baseEnv, ...this.params.env }, cwd, directories: this.params.additional_directories };
       const connections = claudeConnections(this.params, userConfig);
-      const connected = connections && connectedTo(this.params.connections ?? []);
+      const connected = (this.connected = connections && connectedTo(connections));
       const options = buildClaudeOptions(this.params, {
         connections,
         memories: this.memories,
@@ -383,9 +385,8 @@ export class ClaudeSession implements AgentSession {
     if (!this.query || typeof read !== "function") return [];
     const servers = await read.call(this.query);
     const check: McpEnvCheck = { env: this.agentEnv, declaration: (name, scope) => this.declaration(name, scope) };
-    const connected = connectedTo(this.params.connections ?? []);
     return servers
-      .filter((server) => server.source !== "sdk" && server.config?.type !== "sdk" && !connected(server))
+      .filter((server) => server.source !== "sdk" && server.config?.type !== "sdk" && !this.connected?.(server))
       .map((server) => mcpServerOf(server, check));
   }
 

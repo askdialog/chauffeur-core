@@ -63,7 +63,7 @@ import {
   type RepoProposal,
   repoProposal,
   repoProposalOutcome,
-  ruleLabel,
+  givenLabel,
   RULE_HOLDS,
   rulesByPlace,
   rulesGiven,
@@ -1110,7 +1110,7 @@ function PermissionCard({ item, readOnly, respond, whole }: { item: PermissionIt
           {rulesByPlace(rulesGiven(item)).map(([place, rules], at) => (
             <Fragment key={place}>
               {at > 0 && "; "}
-              {RULE_HOLDS[place]}: <span className="font-mono text-muted selectable">{rules.map(({ rule }) => relative(ruleLabel(rule, workspace))).join(", ")}</span>
+              {RULE_HOLDS[place]}: <span className="font-mono text-muted selectable">{rules.map((rule) => relative(givenLabel(rule, workspace))).join(", ")}</span>
             </Fragment>
           ))}
         </div>

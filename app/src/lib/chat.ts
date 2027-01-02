@@ -1028,8 +1028,16 @@ export function rulesByPlace<Rule extends Pick<AlwaysRule, "kept_in">>(rules: Ru
 }
 
 /** The rules a request was allowed with, as it offered them: another request's holds in the chat, as far as this one tells. */
-export function rulesGiven(item: Pick<PermissionItem, "rules" | "always">): Array<Pick<AlwaysRule, "rule" | "kept_in">> {
+export function rulesGiven(item: Pick<PermissionItem, "rules" | "always">): Array<Pick<AlwaysRule, "rule"> & Partial<AlwaysRule>> {
   return (item.rules ?? []).map((text) => item.always?.find(({ rule }) => rule === text) ?? { rule: text });
+}
+
+/**
+ * One of them, as the card shows it. A tool in the words it was offered in (`create_issue (linear)`):
+ * a connected one is kept by Chauffeur's name for it, which the chat shows nowhere else.
+ */
+export function givenLabel({ rule, reach, of }: ReturnType<typeof rulesGiven>[number], workspace: string | null): string {
+  return reach === "tool" && of ? of : ruleLabel(rule, workspace);
 }
 
 /** Chauffeur's tool through which the agent proposes a repo for its workspace (story 48), whatever the agent. */

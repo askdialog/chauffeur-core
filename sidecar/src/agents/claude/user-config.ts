@@ -44,11 +44,11 @@ export function claudeServers(context: ClaudeConfigContext): NamedServer[] {
   ].flatMap(entries);
 }
 
-/** The servers of the plugins the user installed (`plugin:linear:linear`), on in this folder or not. */
-export function claudePluginServers(context: ClaudeConfigContext): NamedServer[] {
+/** The servers of the plugins the user installed (`plugin:linear:linear`), on in this folder or not: those of the plugins `which` picks. */
+export function claudePluginServers(context: ClaudeConfigContext, which: (id: string) => boolean = () => true): NamedServer[] {
   const folder = configFolder(context);
   const installed = folder && field(read(context, join(folder, "plugins", "installed_plugins.json")), "plugins");
-  return entries(installed).flatMap(([id, installs]) =>
+  return entries(installed).filter(([id]) => which(id)).flatMap(([id, installs]) =>
     [installs].flat().flatMap((install) => {
       const path = field(install, "installPath");
       if (typeof path !== "string") return [];
@@ -62,21 +62,41 @@ export function claudePluginServers(context: ClaudeConfigContext): NamedServer[]
 }
 
 /**
+ * The servers the user turned off, by the name of each: in this folder, in their settings, or with
+ * the plugin that brings it. Claude Code holds any server of such a name back, whoever gives it.
+ */
+export function claudeServersOff(context: ClaudeConfigContext): string[] {
+  const settings = folderSettings(context);
+  const strings = (list: unknown) => (Array.isArray(list) ? list.filter((name) => typeof name === "string") : []);
+  const refused = settings.flatMap((each) => [field(each, "deniedMcpServers")].flat().map((server) => field(server, "serverName")));
+  const plugins: Record<string, unknown> = Object.assign({}, ...settings.map((each) => field(each, "enabledPlugins")));
+  return [
+    ...strings(field(field(field(claudeState(context), "projects"), context.cwd), "disabledMcpServers")),
+    ...strings(refused),
+    ...claudePluginServers(context, (id) => plugins[id] !== true).map(([name]) => name),
+  ];
+}
+
+/**
  * The permission rules of the user's settings that hold in this session: their own, the folder's and
  * the folder's local ones, where Always allow adds its own. As in Claude Code, a folder's shared
  * settings only allow once the user trusted the folder; what they ask or refuse holds at once.
  */
 export function claudeRules(context: ClaudeConfigContext): Decisions {
-  const shared = read(context, join(context.cwd, ".claude", "settings.json"));
-  const local = read(context, join(context.cwd, ".claude", "settings.local.json"));
+  const all = folderSettings(context);
   const trusted = field(field(field(claudeState(context), "projects"), context.cwd), "hasTrustDialogAccepted") === true;
   const rules = (kind: keyof Decisions, files: unknown[]) =>
     files.flatMap((settings) => {
       const listed = field(field(settings, "permissions"), kind);
       return Array.isArray(listed) ? listed.filter((rule) => typeof rule === "string") : [];
     });
-  const all = [userSettings(context), shared, local];
-  return { allow: rules("allow", trusted ? all : [all[0], local]), ask: rules("ask", all), deny: rules("deny", all) };
+  return { allow: rules("allow", trusted ? all : [all[0], all[2]]), ask: rules("ask", all), deny: rules("deny", all) };
+}
+
+/** The settings that hold in the session's folder, the last ranking highest: the user's own, the folder's shared ones, its local ones. */
+function folderSettings(context: ClaudeConfigContext): [user: unknown, shared: unknown, local: unknown] {
+  const folder = join(context.cwd, ".claude");
+  return [userSettings(context), read(context, join(folder, "settings.json")), read(context, join(folder, "settings.local.json"))];
 }
 
 function configFolder({ env }: ClaudeConfigContext): string | undefined {

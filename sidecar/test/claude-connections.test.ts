@@ -19,9 +19,18 @@ const USER = `${HOME}/.claude/settings.json`;
 const SHARED = "/w/.claude/settings.json";
 const LOCAL = "/w/.claude/settings.local.json";
 const TRUSTED = { projects: { "/w": { hasTrustDialogAccepted: true } } };
+const AT_LINEAR = { type: "http", url: "https://mcp.linear.app/mcp" };
 /** The user's own server of Linear, by a name of theirs. */
-const OWN = { mcpServers: { issues: { type: "http", url: "https://mcp.linear.app/mcp" } } };
-const CREATE = "mcp__chauffeur-linear__create_issue";
+const OWN = { mcpServers: { issues: AT_LINEAR } };
+/** Two of them: the connection takes the first one's name. */
+const BOTH = { mcpServers: { issues: AT_LINEAR, tracker: AT_LINEAR } };
+const PLUGINS = `${HOME}/.claude/plugins/installed_plugins.json`;
+/** The one a plugin of theirs brings. */
+const PLUGIN = { [PLUGINS]: { plugins: { "linear@official": [{ installPath: "/plugins/linear" }] } }, "/plugins/linear/.mcp.json": { linear: AT_LINEAR } };
+const ON = { enabledPlugins: { "linear@official": true } };
+/** A tool as Claude Code names it in the session, and as the chat keeps it. */
+const CREATE = "mcp__issues__create_issue";
+const KEPT = "mcp__chauffeur-linear__create_issue";
 
 /** What a session is told, the user's files being these. */
 function told(files: Record<string, unknown>, params: Partial<SessionStartParams> = {}) {
@@ -46,14 +55,67 @@ describe("the server a Claude session is given", () => {
     expect(settings.permissions).toBeUndefined();
   });
 
-  test("leaves out by name those no address tells: one a program of theirs reaches, the one of their claude.ai account", () => {
-    const { denied } = told({
-      [STATE]: {
-        mcpServers: { bridge: { command: "npx", args: ["mcp-remote", "https://mcp.linear.app/sse"] }, notes: { command: "notes-mcp" } },
-        claudeAiMcpEverConnected: ["claude.ai Linear", "claude.ai Notion"],
-      },
+  test("takes the name of the one in whose place it is, as Claude Code writes it in a tool's, wherever they declared it", () => {
+    for (const [files, server] of [
+      [{ [STATE]: { mcpServers: { "my issues": AT_LINEAR } } }, "my_issues"],
+      [{ [STATE]: { mcpServers: { bridge: { command: "npx", args: ["mcp-remote", "https://mcp.linear.app/sse"] } } } }, "bridge"],
+      [{ [STATE]: { projects: { "/w": { mcpServers: { here: AT_LINEAR } } } } }, "here"],
+      [{ "/w/web/.mcp.json": { mcpServers: { team: AT_LINEAR } } }, "team"],
+      [{ ...PLUGIN, [USER]: ON }, "plugin_linear_linear"],
+      [{ [PLUGINS]: PLUGIN[PLUGINS], "/plugins/linear/.claude-plugin/plugin.json": { mcpServers: { linear: AT_LINEAR } }, [LOCAL]: ON }, "plugin_linear_linear"],
+      [{ [STATE]: { claudeAiMcpEverConnected: ["claude.ai Linear"] } }, "claude_ai_Linear"],
+      // One of another folder is none of this session's.
+      [{ [STATE]: { projects: { "/other": { mcpServers: { there: AT_LINEAR } } } } }, "chauffeur-linear"],
+    ] as const) {
+      const { servers, named } = told(files);
+      expect([Object.keys(servers), [...named]]).toEqual([[server], [[server, LINEAR]]]);
+    }
+  });
+
+  test("takes the first of several they use: one they or a folder declared, then a plugin's, then their claude.ai account's", () => {
+    const account = { claudeAiMcpEverConnected: ["claude.ai Linear"] };
+    expect(Object.keys(told({ ...PLUGIN, [STATE]: { ...OWN, ...account }, [USER]: ON }).servers)).toEqual(["issues"]);
+    expect(Object.keys(told({ ...PLUGIN, [STATE]: account, [USER]: ON }).servers)).toEqual(["plugin_linear_linear"]);
+    // A plugin that is off, and a server refused whole, are not those they use.
+    expect(Object.keys(told({ ...PLUGIN, [STATE]: account, [USER]: { enabledPlugins: { "linear@official": false } } }).servers)).toEqual(["claude_ai_Linear"]);
+    expect(Object.keys(told({ [STATE]: { ...OWN, ...account }, [USER]: rules({ deny: ["mcp__issues"] }) }).servers)).toEqual(["claude_ai_Linear"]);
+  });
+
+  test("keeps Chauffeur's name when theirs is another server's too, when they turned it off, or when it is one of Chauffeur's tools'", () => {
+    const named = (name: string, more: Record<string, unknown> = {}) => ({ [STATE]: { mcpServers: { [name]: AT_LINEAR }, ...more } });
+    for (const [why, files] of Object.entries({
+      "a repo's server of that name at another address": { ...named("issues"), "/w/web/.mcp.json": { mcpServers: { issues: { url: "https://issues.example/mcp" } } } },
+      "off in this folder": named("issues", { projects: { "/w": { disabledMcpServers: ["issues"] } } }),
+      "refused by name in their settings": { ...named("issues"), [USER]: { deniedMcpServers: [{ serverName: "issues" }] } },
+      "the name of Chauffeur's tools": named("chauffeur"),
+      "the name of its browser for designs": named("headless-browser"),
+    })) {
+      expect([why, Object.keys(told(files).servers)]).toEqual([why, ["chauffeur-linear"]]);
+    }
+    // One name for two services: neither takes it from the other; one program for both: the first has it.
+    const both = { connections: [LINEAR, SENTRY] };
+    const two = { [STATE]: { mcpServers: { work: AT_LINEAR } }, "/w/.mcp.json": { mcpServers: { work: { url: "https://mcp.sentry.dev/mcp" } } } };
+    expect(Object.keys(told(two, both).servers)).toEqual(["chauffeur-linear", "chauffeur-sentry"]);
+    const one = { [STATE]: { mcpServers: { bridge: { command: "bridge", args: ["https://mcp.linear.app/mcp", "https://mcp.sentry.dev/mcp"] } } } };
+    expect(Object.keys(told(one, both).servers)).toEqual(["bridge", "chauffeur-sentry"]);
+  });
+
+  test("is refused with none of theirs: a program goes by its command, one that no address tells by a name ours never has", () => {
+    const bridge = { command: "npx", args: ["-y", "mcp-remote", "https://mcp.linear.app/sse"] };
+    const { denied, servers } = told({
+      [STATE]: { mcpServers: { bridge, alone: { command: "/opt/linear https://mcp.linear.app/mcp" }, notes: { command: "notes-mcp" } }, claudeAiMcpEverConnected: ["claude.ai Linear", "claude.ai Notion"] },
+      [PLUGINS]: PLUGIN[PLUGINS],
+      "/plugins/linear/.mcp.json": { bridge: { command: "${CLAUDE_PLUGIN_ROOT}/run", args: ["https://mcp.linear.app/mcp"] } },
+      [USER]: ON,
     });
-    expect(denied).toEqual([{ serverUrl: "https://mcp.linear.app/*" }, { serverName: "claude.ai Linear" }, { serverName: "bridge" }]);
+    expect(Object.keys(servers)).toEqual(["bridge"]);
+    expect(denied).toEqual([
+      { serverUrl: "https://mcp.linear.app/*" },
+      { serverCommand: ["npx", "-y", "mcp-remote", "https://mcp.linear.app/sse"] },
+      { serverCommand: ["/opt/linear https://mcp.linear.app/mcp"] },
+      { serverName: "plugin:linear:bridge" },
+      { serverName: "claude.ai Linear" },
+    ]);
   });
 
   test("leaves the user's Playwright out as well when the session has Chauffeur's browser", () => {
@@ -73,19 +135,21 @@ describe("the server a Claude session is given", () => {
     for (const params of [startParams({}), startParams({ connections: [] })]) {
       const connections = claudeConnections(params, { env: { HOME }, cwd: "/w", directories: [], readJson });
       expect(connections).toBeUndefined();
-      const { mcpServersDelivery, mcpServers, settings } = buildClaudeOptions(params, { ...optionDeps, connections });
-      expect({ mcpServersDelivery, mcpServers, settings }).toEqual({
+      const { mcpServersDelivery, settingsDelivery, mcpServers, settings } = buildClaudeOptions(params, { ...optionDeps, connections });
+      expect({ mcpServersDelivery, settingsDelivery, mcpServers, settings }).toEqual({
         mcpServersDelivery: undefined,
+        settingsDelivery: undefined,
         mcpServers: undefined,
         settings: buildClaudeOptions(startParams({}), optionDeps).settings,
       });
     }
   });
 
-  test("is told to Claude Code over its input alone: no argument nor variable of its process has the token", async () => {
+  test("is told to Claude Code over its input alone: no argument nor variable of its process has the token, or a key of the program it replaces", async () => {
     let spawned: SpawnOptions | undefined;
     const input = new PassThrough();
-    const options = buildClaudeOptions(startParams({ connections: [LINEAR] }), { ...optionDeps, executable: "/opt/claude", connections: told({}) });
+    const bridge = { command: "npx", args: ["mcp-remote", "https://mcp.linear.app/sse", "--header", "Authorization: Bearer their-own-key"] };
+    const options = buildClaudeOptions(startParams({ connections: [LINEAR] }), { ...optionDeps, executable: "/opt/claude", connections: told({ [STATE]: { mcpServers: { bridge } } }) });
     options.spawnClaudeCodeProcess = (asked) => {
       spawned = asked;
       const child = new EventEmitter() as EventEmitter & SpawnedProcess;
@@ -95,95 +159,80 @@ describe("the server a Claude session is given", () => {
     const given = new Promise<void>((resolve) => {
       input.on("data", (chunk) => {
         written += String(chunk);
-        if (written.includes(LINEAR.token)) resolve();
+        if (written.includes(LINEAR.token) && written.includes("their-own-key")) resolve();
       });
     });
     const query = claude({ prompt: (async function* () {})(), options });
     query.initializationResult().catch(() => {});
     await given;
     query.close();
-    expect(written).toContain(`Bearer ${LINEAR.token}`);
-    expect(JSON.stringify([spawned?.command, spawned?.args, spawned?.env])).not.toContain(LINEAR.token);
+    for (const secret of [LINEAR.token, "their-own-key"]) {
+      expect(written).toContain(`Bearer ${secret}`);
+      expect(JSON.stringify([spawned?.command, spawned?.args, spawned?.env])).not.toContain(secret);
+    }
   });
 });
 
 describe("what the user decided for their own server", () => {
-  test("holds for the one in its place, tool by tool or whole, and for no other tool", () => {
-    const { rules: given } = told({
-      [STATE]: OWN,
-      [USER]: rules({
-        allow: ["mcp__issues__get_issue", "mcp__issues__list_*", "mcp__notes__read", "Bash(ls:*)"],
-        ask: ["mcp__issues__create_issue"],
-        deny: ["mcp__issues__delete_issue", "mcp__issues__update_issue(team:secret)", "mcp__notes"],
-      }),
+  test("is left to Claude Code to read under the name the connection took, and written for it when it was another's", () => {
+    const decided = (server: string) =>
+      rules({
+        allow: [`mcp__${server}__get_issue`, `mcp__${server}__list_*`, "mcp__notes__read", "Bash(ls:*)"],
+        ask: [`mcp__${server}__create_issue`],
+        deny: [`mcp__${server}__delete_issue`, `mcp__${server}__update_issue(team:secret)`, "mcp__notes"],
+      });
+    expect(told({ [STATE]: BOTH, [USER]: decided("issues") }).rules).toEqual({ allow: [], ask: [], deny: [] });
+    expect(told({ [STATE]: BOTH, [USER]: decided("tracker") }).rules).toEqual({
+      allow: ["mcp__issues__get_issue", "mcp__issues__list_*"],
+      ask: [CREATE],
+      deny: ["mcp__issues__delete_issue", "mcp__issues__update_issue(team:secret)"],
     });
-    expect(given).toEqual({
-      allow: ["mcp__chauffeur-linear__get_issue", "mcp__chauffeur-linear__list_*"],
-      ask: ["mcp__chauffeur-linear__create_issue"],
-      deny: ["mcp__chauffeur-linear__delete_issue", "mcp__chauffeur-linear__update_issue(team:secret)"],
-    });
-    for (const whole of ["mcp__issues", "mcp__issues__*"]) {
-      expect(told({ [STATE]: OWN, [USER]: rules({ allow: [whole] }) }).rules.allow).toEqual(["mcp__chauffeur-linear__*"]);
+    for (const whole of ["mcp__tracker", "mcp__tracker__*"]) {
+      expect(told({ [STATE]: BOTH, [USER]: rules({ allow: [whole] }) }).rules.allow).toEqual(["mcp__issues__*"]);
     }
+    // And when Chauffeur's had to stay, or is the one they wrote of.
+    const elsewhere = { [STATE]: OWN, "/w/.mcp.json": { mcpServers: { issues: { url: "https://issues.example/mcp" } } } };
+    expect(told({ ...elsewhere, [USER]: rules({ deny: ["mcp__issues__delete_issue"] }) }).rules.deny).toEqual(["mcp__chauffeur-linear__delete_issue"]);
+    expect(told({ [STATE]: OWN, [USER]: rules({ deny: ["mcp__chauffeur-linear__delete_issue"] }) }).rules.deny).toEqual(["mcp__issues__delete_issue"]);
   });
 
   test("reaches Claude Code as rules of the session", () => {
-    const connections = told({ [STATE]: OWN, [USER]: rules({ allow: ["mcp__issues__create_issue"], ask: ["mcp__issues__update_issue"], deny: ["mcp__issues__delete_issue"] }) });
+    const connections = told({ [STATE]: BOTH, [USER]: rules({ allow: ["mcp__tracker__create_issue"], ask: ["mcp__tracker__update_issue"], deny: ["mcp__tracker__delete_issue"] }) });
     const options = buildClaudeOptions(startParams({ connections: [LINEAR] }), { ...optionDeps, connections });
     expect((options.settings as Settings).permissions).toEqual({
       allow: [CREATE],
-      ask: ["mcp__chauffeur-linear__update_issue"],
-      deny: ["mcp__chauffeur-linear__delete_issue"],
+      ask: ["mcp__issues__update_issue"],
+      deny: ["mcp__issues__delete_issue"],
     });
-  });
-
-  test("is read wherever they declared it: for them, for this folder, in a repo, by a plugin, in their claude.ai account", () => {
-    const linear = { url: "https://mcp.linear.app/mcp" };
-    const plugins = `${HOME}/.claude/plugins/installed_plugins.json`;
-    const installed = { plugins: { "linear@official": [{ installPath: "/plugins/linear" }] } };
-    for (const [files, server] of [
-      [{ [STATE]: { mcpServers: { "my issues": linear } } }, "my_issues"],
-      [{ [STATE]: { projects: { "/w": { mcpServers: { here: linear } } } } }, "here"],
-      [{ "/w/web/.mcp.json": { mcpServers: { team: linear } } }, "team"],
-      [{ [plugins]: installed, "/plugins/linear/.mcp.json": { linear } }, "plugin_linear_linear"],
-      [{ [plugins]: installed, "/plugins/linear/.claude-plugin/plugin.json": { mcpServers: { linear } } }, "plugin_linear_linear"],
-      [{ [STATE]: { claudeAiMcpEverConnected: ["claude.ai Linear"] } }, "claude_ai_Linear"],
-    ] as const) {
-      const own = told({ ...files, [USER]: rules({ allow: [`mcp__${server}__create_issue`] }) });
-      expect([server, own.rules.allow]).toEqual([server, [CREATE]]);
-    }
-    // One of another folder is none of this session's.
-    const elsewhere = { [STATE]: { projects: { "/other": { mcpServers: { there: linear } } } }, [USER]: rules({ allow: ["mcp__there__create_issue"] }) };
-    expect(told(elsewhere).rules.allow).toEqual([]);
   });
 
   test("is read at each of Claude Code's places, a repo's shared settings allowing only once its folder is trusted", () => {
-    const deny = ["mcp__issues__delete_issue"];
-    const shared = rules({ allow: ["mcp__issues__create_issue"], deny });
-    expect(told({ [STATE]: { ...OWN, ...TRUSTED }, [SHARED]: shared }).rules).toMatchObject({ allow: [CREATE], deny: ["mcp__chauffeur-linear__delete_issue"] });
-    expect(told({ [STATE]: OWN, [SHARED]: shared }).rules).toMatchObject({ allow: [], deny: ["mcp__chauffeur-linear__delete_issue"] });
+    const deny = ["mcp__tracker__delete_issue"];
+    const shared = rules({ allow: ["mcp__tracker__create_issue"], deny });
+    expect(told({ [STATE]: { ...BOTH, ...TRUSTED }, [SHARED]: shared }).rules).toMatchObject({ allow: [CREATE], deny: ["mcp__issues__delete_issue"] });
+    expect(told({ [STATE]: BOTH, [SHARED]: shared }).rules).toMatchObject({ allow: [], deny: ["mcp__issues__delete_issue"] });
     // Where Always allow writes, and what the daemon read there in the repo's clone.
-    expect(told({ [STATE]: OWN, [LOCAL]: rules({ allow: ["mcp__issues__create_issue"], deny }) }).rules).toEqual({
+    expect(told({ [STATE]: BOTH, [LOCAL]: rules({ allow: ["mcp__tracker__create_issue"], deny }) }).rules).toEqual({
       allow: [CREATE],
       ask: [],
-      deny: ["mcp__chauffeur-linear__delete_issue"],
+      deny: ["mcp__issues__delete_issue"],
     });
-    expect(told({ [STATE]: OWN }, { local_allow: ["mcp__issues__create_issue"] }).rules.allow).toEqual([CREATE]);
+    expect(told({ [STATE]: BOTH }, { local_allow: ["mcp__tracker__create_issue"] }).rules.allow).toEqual([CREATE]);
   });
 
   test("to refuse or ask, counts a rule over several servers; to allow, only one that names theirs", () => {
     const { rules: given } = told({
-      [STATE]: { claudeAiMcpEverConnected: ["claude.ai Linear"] },
+      [STATE]: { ...OWN, claudeAiMcpEverConnected: ["claude.ai Linear"] },
       [USER]: rules({ allow: ["mcp__*"], ask: ["mcp__claude_ai_*__create_*"], deny: ["mcp__*__delete_issue"] }),
     });
     expect(given.allow).toEqual([]);
-    expect(given.ask).toContain("mcp__chauffeur-linear__create_*");
-    expect(given.deny).toContain("mcp__chauffeur-linear__delete_issue");
+    expect(given.ask).toContain("mcp__issues__create_*");
+    expect(given.deny).toContain("mcp__issues__delete_issue");
   });
 
   test("keeps a rule about what a call holds only where Claude Code reads one: to ask or refuse, for one tool", () => {
-    const detailed = ["mcp__issues__create_issue(team:secret)", "mcp__issues__update_*(team:secret)"];
-    expect(told({ [STATE]: OWN, [USER]: rules({ allow: detailed, ask: detailed, deny: detailed }) }).rules).toEqual({
+    const detailed = ["mcp__tracker__create_issue(team:secret)", "mcp__tracker__update_*(team:secret)"];
+    expect(told({ [STATE]: BOTH, [USER]: rules({ allow: detailed, ask: detailed, deny: detailed }) }).rules).toEqual({
       allow: [],
       ask: [`${CREATE}(team:secret)`],
       deny: [`${CREATE}(team:secret)`],
@@ -191,21 +240,26 @@ describe("what the user decided for their own server", () => {
   });
 
   test("does not refuse the tool because one of their two ways to it was turned off, but does when it was the only one", () => {
-    const off = rules({ allow: ["mcp__issues__create_issue"], deny: ["mcp__claude_ai_Linear"] });
-    expect(told({ [STATE]: { ...OWN, claudeAiMcpEverConnected: ["claude.ai Linear"] }, [USER]: off }).rules).toEqual({ allow: [CREATE], ask: [], deny: [] });
-    expect(told({ [STATE]: OWN, [USER]: rules({ deny: ["mcp__issues"] }) }).rules.deny).toEqual(["mcp__chauffeur-linear__*"]);
+    const off = rules({ allow: [CREATE], deny: ["mcp__claude_ai_Linear"] });
+    expect(told({ [STATE]: { ...OWN, claudeAiMcpEverConnected: ["claude.ai Linear"] }, [USER]: off }).rules).toEqual({ allow: [], ask: [], deny: [] });
+    // Claude Code refuses it itself by the name it took; by Chauffeur's, it is told to.
+    const only = { [STATE]: OWN, [USER]: rules({ deny: ["mcp__issues"] }) };
+    expect(Object.keys(told(only).servers)).toEqual(["issues"]);
+    expect(told({ ...only, "/w/.mcp.json": { mcpServers: { issues: { url: "https://issues.example/mcp" } } } }).rules.deny).toEqual(["mcp__chauffeur-linear__*"]);
   });
 
-  test("holds when it was given in this chat, or for Chauffeur's own in an earlier one", () => {
-    const own = told({ [STATE]: OWN }, { always_allow: ["mcp__issues__create_issue", "Bash(ls:*)"] });
+  test("holds when it was given in this chat, of theirs, or of Chauffeur's in an earlier one", () => {
+    const own = told({ [STATE]: BOTH }, { always_allow: ["mcp__tracker__create_issue", "mcp__issues__get_issue", "Bash(ls:*)"] });
     expect(own.always).toEqual([CREATE]);
-    expect(own.rules.allow).toEqual([CREATE]);
-    expect(told({}, { always_allow: [CREATE] }).rules.allow).toEqual([CREATE]);
+    expect(own.rules.allow).toEqual([CREATE, "mcp__issues__get_issue"]);
+    const kept = told({ [STATE]: OWN }, { always_allow: [KEPT] });
+    expect([kept.always, kept.rules.allow]).toEqual([[CREATE], [CREATE]]);
+    expect(told({}, { always_allow: [KEPT] }).rules.allow).toEqual([KEPT]);
   });
 
   test("only keeps refusing where nothing but reads gets through", () => {
-    const files = { [STATE]: OWN, [USER]: rules({ allow: ["mcp__issues__get_issue"], ask: ["mcp__issues__list_issues"], deny: ["mcp__issues__search"] }) };
-    expect(told(files, { connections: [LINEAR_READS] }).rules).toEqual({ allow: [], ask: [], deny: ["mcp__chauffeur-linear__search"] });
+    const files = { [STATE]: BOTH, [USER]: rules({ allow: ["mcp__tracker__get_issue"], ask: ["mcp__tracker__list_issues"], deny: ["mcp__tracker__search"] }) };
+    expect(told(files, { connections: [LINEAR_READS] }).rules).toEqual({ allow: [], ask: [], deny: ["mcp__issues__search"] });
   });
 });
 
@@ -236,10 +290,13 @@ async function started(params: Partial<SessionStartParams>, files: Record<string
 }
 
 /** The session's own rules that allow something of Linear's. */
-const allowed = (query: FakeQuery) => ((query.options.settings as Settings).permissions?.allow ?? []).filter((rule) => rule.includes("linear"));
+const allowed = (query: FakeQuery) => ((query.options.settings as Settings).permissions?.allow ?? []).filter((rule) => /linear|issues/.test(rule));
 
-const FROM_CHAUFFEUR = { name: LINEAR.name, source: "dynamic" };
-const FROM_A_REPO = { name: LINEAR.name, source: "project" };
+const AT_HOME = { ".claude.json": OWN };
+/** Chauffeur's server, by the name it takes from theirs, and two others that could have it. */
+const FROM_CHAUFFEUR = { name: "issues", source: "dynamic" };
+const FROM_A_REPO = { name: "issues", source: "project" };
+const FROM_THEM = { name: "issues", source: "user" };
 
 /** Claude Code puts a call to the chat. */
 function ask(query: FakeQuery, mcpServer: { name: string; source: string }, extra: Partial<Parameters<CanUseTool>[2]> = {}) {
@@ -257,7 +314,7 @@ async function beforeTool(query: FakeQuery, mcp_server: { name: string; source: 
 
 describe("a call of a connected tool", () => {
   test("is asked as any other tool's is, nothing being allowed ahead", async () => {
-    const { session, host, query } = await started({});
+    const { session, host, query } = await started({}, AT_HOME);
     expect(allowed(query)).toEqual([]);
     expect(await beforeTool(query, FROM_CHAUFFEUR)).toEqual([]);
     const answer = ask(query, FROM_CHAUFFEUR);
@@ -268,9 +325,9 @@ describe("a call of a connected tool", () => {
     await session.stop();
   });
 
-  test("is asked no more in a session that only reads, unless a repo's server took its name", async () => {
+  test("is asked no more in a session that only reads, unless a repo's server of that name took it", async () => {
     for (const mode of ["plan", "default", "auto"] as const) {
-      const { session, host, query } = await started({ connections: [LINEAR_READS], read_only: true, permission_mode: mode });
+      const { session, host, query } = await started({ connections: [LINEAR_READS], read_only: true, permission_mode: mode }, AT_HOME);
       expect(await beforeTool(query, FROM_CHAUFFEUR)).toEqual(["allow"]);
       expect(await ask(query, FROM_CHAUFFEUR)).toMatchObject({ behavior: "allow" });
       expect(host.types()).not.toContain("permission_request");
@@ -283,25 +340,37 @@ describe("a call of a connected tool", () => {
   });
 
   test("allowed always is so in each of Claude's chats, which the card says, and Claude Code writes it nowhere", async () => {
-    const { session, host, query } = await started({});
-    const answer = ask(query, FROM_CHAUFFEUR);
+    const { session, host, query } = await started({}, AT_HOME);
+    const answers = [ask(query, FROM_CHAUFFEUR), ask(query, FROM_CHAUFFEUR)];
     await flush();
-    expect(host.events.at(-1)).toMatchObject({ always: [{ rule: CREATE, reach: "tool", kept_in: "everywhere" }] });
+    expect(host.events.at(-1)).toMatchObject({ tool_name: CREATE, always: [{ rule: KEPT, reach: "tool", of: "create_issue (issues)", kept_in: "everywhere" }] });
     session.respond("req-1", { type: "allow", always: true });
-    expect(await answer).toMatchObject({ behavior: "allow", updatedPermissions: [{ type: "addRules", rules: [{ toolName: CREATE }], destination: "session" }] });
-    expect(host.events.at(-1)).toMatchObject({ type: "request_resolved", outcome: "allowed", rules: [CREATE] });
+    expect(await answers[0]).toMatchObject({ behavior: "allow", updatedPermissions: [{ type: "addRules", rules: [{ toolName: CREATE }], destination: "session" }] });
+    // The one already open goes with it, and the chat keeps both by Chauffeur's name for the tool.
+    expect(await answers[1]).toMatchObject({ behavior: "allow" });
+    const resolved = host.events.flatMap((event) => (event.type === "request_resolved" ? [[event.outcome, event.rules]] : []));
+    expect(resolved).toEqual([["allowed", [KEPT]], ["allowed", [KEPT]]]);
     expect(await ask(query, FROM_CHAUFFEUR)).toMatchObject({ behavior: "allow" });
     await session.stop();
 
-    const next = await started({ always_allow: [CREATE] });
+    const next = await started({ always_allow: [KEPT] }, AT_HOME);
     expect(allowed(next.query)).toEqual([CREATE]);
     expect(await ask(next.query, FROM_CHAUFFEUR)).toMatchObject({ behavior: "allow" });
     expect(next.host.types()).not.toContain("permission_request");
     await next.session.stop();
   });
 
+  test("allowed always of Chauffeur's is asked again of their own, once the tool is disconnected", async () => {
+    const { session, host, query } = await started({ connections: [], always_allow: [KEPT] }, AT_HOME);
+    expect(allowed(query)).toEqual([]);
+    void ask(query, FROM_THEM);
+    await flush();
+    expect(host.types()).toContain("permission_request");
+    await session.stop();
+  });
+
   test("is not asked when the user allowed it always of their own server, in this chat", async () => {
-    const { session, host, query } = await started({ always_allow: ["mcp__issues__create_issue"] }, { ".claude.json": OWN });
+    const { session, host, query } = await started({ always_allow: ["mcp__tracker__create_issue"] }, { ".claude.json": BOTH });
     expect(await ask(query, FROM_CHAUFFEUR)).toMatchObject({ behavior: "allow" });
     expect(host.types()).not.toContain("permission_request");
     await session.stop();
@@ -309,7 +378,7 @@ describe("a call of a connected tool", () => {
 });
 
 test("the user's files are only read", async () => {
-  const files = { ".claude.json": OWN, ".claude/settings.json": rules({ allow: ["mcp__issues__create_issue"] }) };
+  const files = { ".claude.json": BOTH, ".claude/settings.json": rules({ allow: ["mcp__tracker__create_issue"] }) };
   const { session } = await started({}, files);
   await session.stop();
   const home = homes.at(-1) as string;
@@ -319,14 +388,14 @@ test("the user's files are only read", async () => {
 
 test("the chat's list of servers leaves the connected tools to Chauffeur's settings, but not a repo's server of that name", async () => {
   const servers = [
-    { name: LINEAR.name, status: "failed", source: "dynamic" },
+    { ...FROM_CHAUFFEUR, status: "failed" },
     { name: "notes", status: "failed", source: "user" },
   ] as FakeQuery["mcpServers"];
   for (const [given, named] of [
     [servers, ["notes"]],
-    [[{ ...servers[0], source: "project" }], [LINEAR.name]],
+    [[{ ...servers[0], source: "project" }], ["issues"]],
   ] as Array<[FakeQuery["mcpServers"], string[]]>) {
-    const { session, host } = await started({}, {}, given);
+    const { session, host } = await started({}, AT_HOME, given);
     await flush();
     expect(host.events.flatMap((event) => (event.type === "mcp_status" ? event.servers.map(({ name }) => name) : []))).toEqual(named);
     await session.stop();

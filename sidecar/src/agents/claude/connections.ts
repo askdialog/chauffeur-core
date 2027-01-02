@@ -1,49 +1,66 @@
 // What a Claude session is told of the tools connected once for every agent (../connections.ts):
 // their servers, and settings of this session alone that leave the user's own server of the same
-// service out and carry over the rules they gave it. Claude Code names a tool by its server
-// (`mcp__linear__create_issue`), so a rule of the user's says nothing of `mcp__chauffeur-linear__…`
-// until it is written for it too.
+// service out. Claude Code names a tool by its server (`mcp__linear__create_issue`), and so do the
+// user's rules, their hooks, their skills and their subagents: the server in the place of theirs
+// takes its name, and each of them holds as it is. Only the chat keeps a tool by Chauffeur's name
+// for it (`mcp__chauffeur-linear__create_issue`): what it was always allowed is not theirs.
 
 import type { McpHttpServerConfig, Settings } from "@anthropic-ai/claude-agent-sdk";
 import type { SessionConnection, SessionStartParams } from "../../protocol.ts";
-import { type Decisions, decidedFor, inPlaceOf, leftOf } from "../connections.ts";
+import { type Decisions, decidedFor, inPlaceOf, inUse, leftOf } from "../connections.ts";
+import { DESIGN_BROWSER } from "../design-browser.ts";
 import { normalizeServerName } from "../mcp.ts";
-import { type ClaudeConfigContext, claudePluginServers, claudeRules, claudeServers, claudeState, field, type NamedServer } from "./user-config.ts";
+import { CHAUFFEUR_TOOLS } from "../repo-tools.ts";
+import { type ClaudeConfigContext, claudePluginServers, claudeRules, claudeServers, claudeServersOff, claudeState, field, type NamedServer } from "./user-config.ts";
+
+type Refusals = NonNullable<Settings["deniedMcpServers"]>;
 
 export interface ClaudeConnections {
   servers: Record<string, McpHttpServerConfig>;
   /** What leaves the user's own servers of these services out. */
-  denied: NonNullable<Settings["deniedMcpServers"]>;
+  denied: Refusals;
+  /** What was decided for these tools under another name than the one they go by in this session. */
   rules: Decisions;
-  /** The chat's earlier Always allow answers about those servers, for the ones in their place. */
+  /** The chat's earlier Always allow answers about them, likewise. */
   always: string[];
+  /** The connection of each server, by the name it goes by in this session. */
+  named: Map<string, SessionConnection>;
 }
 
 export function claudeConnections(params: SessionStartParams, context: ClaudeConfigContext): ClaudeConnections | undefined {
   const connections = params.connections ?? [];
   if (connections.length === 0) return undefined;
-  const told: ClaudeConnections = { servers: {}, denied: [], rules: { allow: [], ask: [], deny: [] }, always: [] };
-  const own = [...claudeServers(context), ...claudePluginServers(context)];
+  const told: ClaudeConnections = { servers: {}, denied: [], rules: { allow: [], ask: [], deny: [] }, always: [], named: new Map() };
+  const own = claudeServers(context);
+  const plugins = claudePluginServers(context);
+  const off = claudeServersOff(context).map(normalizeServerName);
   const always = params.always_allow ?? [];
   const rules = claudeRules(context);
   rules.allow.push(...(params.local_allow ?? []), ...always);
   for (const connection of connections) {
-    const { name, url, token } = connection;
+    const { url, token } = connection;
+    const replaced = ([, declaration]: NamedServer) => inPlaceOf([connection], declaration) !== undefined;
+    const declared = own.filter(replaced);
+    const brought = [...plugins.filter(replaced), ...accountConnectors(connection, context)];
+    told.denied.push(...addresses(connection), ...declared.flatMap(command), ...brought.map(([serverName]) => ({ serverName })));
+    const used = inUse([...declared, ...brought].map(([name]) => decidedOf(rules, normalizeServerName(name)))).map(({ server }) => server);
+    const elsewhere = own.filter((server) => !replaced(server)).map(([name]) => normalizeServerName(name));
+    const taken = [CHAUFFEUR_TOOLS, DESIGN_BROWSER, ...told.named.keys(), ...off, ...elsewhere];
+    const name = used.find((server) => !taken.includes(server)) ?? connection.name;
+    told.named.set(name, connection);
     told.servers[name] = { type: "http", url, headers: { Authorization: `Bearer ${token}` } };
-    const account = accountConnectors(connection, context);
-    const replaced = own.filter(([, declaration]) => inPlaceOf([connection], declaration));
-    told.denied.push(...addresses(connection), ...[...account, ...replaced.filter(bridged)].map(([serverName]) => ({ serverName })));
-    const servers = [...replaced, ...account].map(([server]) => normalizeServerName(server));
+
+    // Claude Code applies what goes by that name itself: the rest is written for it.
+    const others = [connection.name, ...used].filter((server) => server !== name);
     const rule = (tools: string) => `mcp__${name}__${tools}`;
-    const { allow, ask, deny } = decided(rules, servers);
+    const kept = (server: string) => always.flatMap((text) => toolsIn(text, server, "allow"));
+    const { allow, ask, deny } = decidedFor(others.map((server) => decidedOf(rules, server)));
+    told.always.push(...others.flatMap(kept).map(rule));
     told.rules.deny.push(...deny.map(rule));
-    told.always.push(...decided({ allow: always, ask: [], deny: [] }, servers).allow.map(rule));
     // Where only reads get through nothing is asked: what the user refuses alone still counts.
     if (connection.reads_only) continue;
-    // What they allowed always for the connection itself, in this chat or an earlier one, is a rule
-    // of the session's: auto mode's check would not ask the chat.
-    const kept = decided({ allow: always, ask: [], deny: [] }, [name]).allow;
-    told.rules.allow.push(...new Set([...allow, ...kept].map(rule)));
+    // What the chat allowed always is a rule of the session's too: auto mode's check would not ask it.
+    told.rules.allow.push(...new Set([...allow, ...kept(name)].map(rule)));
     told.rules.ask.push(...ask.map(rule));
   }
   return told;
@@ -52,17 +69,26 @@ export function claudeConnections(params: SessionStartParams, context: ClaudeCon
 /** Which of a session's connections an MCP server is, as Claude Code says where a tool comes from. */
 export type Connected = (server: { name: string; source?: string } | undefined) => SessionConnection | undefined;
 
-/** By the name and by where the server was declared: given when the session started, and not a repo's that took the name. */
+/** By the name it goes by and by where the server was declared: given when the session started, and not one of the user's or a repo's of that name. */
 export const connectedTo =
-  (connections: SessionConnection[]): Connected =>
+  ({ named }: ClaudeConnections): Connected =>
   (server) =>
-    server?.source === "dynamic" ? connections.find(({ name }) => name === server.name) : undefined;
+    server?.source === "dynamic" ? named.get(server.name) : undefined;
 
 /** The service's every address, whatever name the user, a plugin or claude.ai gave the server there. */
-const addresses = ({ replaces }: SessionConnection) => replaces.map((address) => ({ serverUrl: `${new URL(address).origin}/*` }));
+const addresses = ({ replaces }: SessionConnection): Refusals => replaces.map((address) => ({ serverUrl: `${new URL(address).origin}/*` }));
 
-/** Reached through a program of this machine: no address of its own to be refused by. */
-const bridged = ([, declaration]: NamedServer) => typeof field(declaration, "url") !== "string";
+/**
+ * A program of theirs that reaches the service, which has no address: by its command, as they
+ * declared it. By its name, ours would be refused with it, unlike one of a plugin's or of their
+ * claude.ai account (`plugin:linear:linear`, `claude.ai Linear`), which Claude Code writes
+ * otherwise in a tool's name, and so in ours.
+ */
+function command([, declaration]: NamedServer): Refusals {
+  const program = field(declaration, "command");
+  const args = field(declaration, "args");
+  return typeof program === "string" ? [{ serverCommand: [program, ...(Array.isArray(args) ? args.map(String) : [])] }] : [];
+}
 
 /** The service's connector in the user's claude.ai account (`claude.ai Linear`), which Claude Code lists by name alone. */
 function accountConnectors({ id }: SessionConnection, context: ClaudeConfigContext): NamedServer[] {
@@ -72,14 +98,11 @@ function accountConnectors({ id }: SessionConnection, context: ClaudeConfigConte
     .map((name) => [name, undefined]);
 }
 
-/** What the user's rules decide for `servers`, for the one in their place. */
-const decided = (rules: Decisions, servers: string[]): Decisions =>
-  decidedFor(
-    servers.map((server) => {
-      const tools = (kind: keyof Decisions) => rules[kind].flatMap((rule) => toolsIn(rule, server, kind));
-      return { allow: tools("allow"), ask: tools("ask"), deny: tools("deny") };
-    }),
-  );
+/** What the user's rules decide for a server's tools. */
+function decidedOf(rules: Decisions, server: string): Decisions & { server: string } {
+  const tools = (kind: keyof Decisions) => rules[kind].flatMap((rule) => toolsIn(rule, server, kind));
+  return { server, allow: tools("allow"), ask: tools("ask"), deny: tools("deny") };
+}
 
 /**
  * What a rule says of a server's tools: their name (`create_issue`, `create_issue(team:acme)`) or a

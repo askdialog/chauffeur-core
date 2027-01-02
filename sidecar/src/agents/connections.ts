@@ -31,12 +31,17 @@ export function inPlaceOf(connections: SessionConnection[], declaration: unknown
 export type Decisions = Record<"allow" | "ask" | "deny", string[]>;
 
 /**
- * What they decided for each of their servers of one service, as decisions for the one in their place.
- * A server refused whole was turned off: while another was in use, its refusal says nothing of this one.
+ * Those of the user's servers of one service they use. One refused whole was turned off: while
+ * another was in use, its refusal says nothing of the one in their place.
  */
-export function decidedFor(servers: Decisions[]): Decisions {
+export function inUse<Server extends Pick<Decisions, "deny">>(servers: Server[]): Server[] {
   const on = servers.filter(({ deny }) => !deny.includes("*"));
-  const used = on.length > 0 ? on : servers;
+  return on.length > 0 ? on : servers;
+}
+
+/** What they decided for each of their servers of one service, as decisions for the one in their place. */
+export function decidedFor(servers: Decisions[]): Decisions {
+  const used = inUse(servers);
   const all = (kind: keyof Decisions) => [...new Set(used.flatMap((server) => server[kind]))];
   return { allow: all("allow"), ask: all("ask"), deny: all("deny") };
 }

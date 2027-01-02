@@ -1,6 +1,7 @@
-//! "Always allow" on a connected tool, kept for every chat of the agent it was given to. The tool
-//! goes by a name only Chauffeur uses, so no settings of the agent's hold a rule for it: kept in its
-//! chat alone, each new chat would ask again what the user already allowed for good.
+//! "Always allow" on a connected tool, kept for every chat of the agent it was given to. The rule
+//! goes by Chauffeur's name for the tool (`chauffeur-linear`), whatever name a session gives it, and
+//! no settings of the agent's hold it: kept in its chat alone, each new chat would ask again what the
+//! user already allowed for good.
 use super::{Hub, server};
 use crate::{Result, store::Store};
 use chauffeur_protocol::{
