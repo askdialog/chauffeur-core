@@ -35,16 +35,17 @@ const WEIGHT: u64 = 32 * 1024;
 pub(crate) struct Connection {
     /// The rank of that request among all; 0 before the first.
     turn: AtomicU64,
-    /// It comes from the team or a guest of theirs, as verified: it never closes.
-    protected: AtomicBool,
+    /// Who it comes from, when they are of the team or a guest of theirs, as verified: it does not
+    /// close as long as they are.
+    team: Mutex<Option<Identity>>,
     closed: AtomicBool,
     reader: AtomicWaker,
     writer: AtomicWaker,
 }
 
 impl Connection {
-    pub fn protect(&self, value: bool) {
-        self.protected.store(value, SeqCst);
+    pub fn protect(&self, team: Option<Identity>) {
+        *self.team.lock().unwrap() = team;
     }
 
     /// Whether it goes on; closing it wakes whoever waits to read or to write.
@@ -77,9 +78,17 @@ pub(super) struct Pressure {
     since: Mutex<Option<Instant>>,
     turns: AtomicU64,
     connections: Mutex<Vec<Weak<Meter>>>,
-    /// The requests of people outside the team still arriving, oldest first, and what each may
-    /// come to weigh.
-    arriving: Mutex<VecDeque<(Arc<Meter>, u64)>>,
+    /// Oldest first.
+    arriving: Mutex<VecDeque<Arriving>>,
+}
+
+/// A request of someone outside the team that has not arrived whole.
+struct Arriving {
+    connection: Arc<Meter>,
+    /// What it may come to weigh.
+    weight: u64,
+    /// Its sender has not said who they are.
+    unknown: bool,
 }
 
 impl Pressure {
@@ -91,23 +100,28 @@ impl Pressure {
     }
 
     /// Holds a request's place until it has arrived whole. A flood fills memory faster than it is
-    /// measured: all of them hold an eighth of the limit together, and past it the oldest give way.
-    fn arrive(&self, connection: &Arc<Meter>, body: u64) -> Arrival<'_> {
+    /// measured: all of them hold an eighth of the limit together. Past it one gives way to the
+    /// newest: the oldest of someone unknown, else the oldest.
+    fn arrive(&self, connection: &Arc<Meter>, body: u64, unknown: bool) -> Arrival<'_> {
         let most = self.limit.load(SeqCst) / 8;
         let mut arriving = self.arriving.lock().unwrap();
-        arriving.push_back((connection.clone(), WEIGHT + body));
-        while arriving.len() > 1 && arriving.iter().map(|(_, weight)| weight).sum::<u64>() > most {
-            let (oldest, _) = arriving.pop_front().expect("more than one");
-            oldest.load.close();
+        arriving.push_back(Arriving {
+            connection: connection.clone(),
+            weight: WEIGHT + body,
+            unknown,
+        });
+        while arriving.len() > 1 && arriving.iter().map(|a| a.weight).sum::<u64>() > most {
+            let mut before = arriving.iter().take(arriving.len() - 1);
+            let at = before.position(|a| a.unknown).unwrap_or(0);
+            if let Some(a) = arriving.remove(at) {
+                a.connection.load.close();
+            }
         }
         Arrival(self, connection.clone())
     }
 
-    pub(super) fn sample(&self, used: u64, limit: u64) {
-        self.sample_at(used, limit, Instant::now());
-    }
-
-    fn sample_at(&self, used: u64, limit: u64, now: Instant) {
+    /// Acts on a measure. `team` says whether someone still is of the team, or a guest of theirs.
+    fn sample_at(&self, used: u64, limit: u64, now: Instant, team: impl Fn(&Identity) -> bool) {
         self.limit.store(limit, SeqCst);
         let mut connections = self.connections.lock().unwrap();
         connections.retain(|c| c.strong_count() > 0);
@@ -127,10 +141,13 @@ impl Pressure {
         let mut open: Vec<Arc<Meter>> = connections
             .iter()
             .filter_map(Weak::upgrade)
-            .filter(|c| !c.load.protected.load(SeqCst) && c.load.is_open())
+            .filter(|c| c.load.is_open())
             .collect();
+        drop(connections);
+        open.retain(|c| !c.load.team.lock().unwrap().as_ref().is_some_and(&team));
         let arriving = self.arriving.lock().unwrap();
-        let first: HashSet<_> = arriving.iter().map(|(c, _)| Arc::as_ptr(c)).collect();
+        let unknown = arriving.iter().filter(|a| a.unknown);
+        let first: HashSet<_> = unknown.map(|a| Arc::as_ptr(&a.connection)).collect();
         open.sort_by_key(|c| (!first.contains(&Arc::as_ptr(c)), c.load.turn.load(SeqCst)));
         // A quarter of them, then memory is measured again.
         for connection in &open[..open.len().div_ceil(4)] {
@@ -145,7 +162,8 @@ impl Drop for Arrival<'_> {
     fn drop(&mut self) {
         let mut arriving = self.0.arriving.lock().unwrap();
         // Most arrive at once: the last ones first.
-        if let Some(at) = arriving.iter().rposition(|(c, _)| Arc::ptr_eq(c, &self.1)) {
+        let mut arrived = arriving.iter();
+        if let Some(at) = arrived.rposition(|a| Arc::ptr_eq(&a.connection, &self.1)) {
             arriving.remove(at);
         }
     }
@@ -189,12 +207,22 @@ pub(super) fn watch(service: &Arc<Service>) {
                     trimmed = Some(Instant::now());
                 }
                 if let Some((used, limit)) = memory(root) {
-                    service.pressure.sample(used, limit);
+                    sample(&service, used, limit);
                 }
             }
             std::thread::sleep(Duration::from_millis(250));
         }
     });
+}
+
+/// Acts on a measure of the container's memory. Whoever was taken off a share of the team's since, or
+/// signed out, closes like anyone else.
+pub(super) fn sample(service: &Service, used: u64, limit: u64) {
+    service
+        .pressure
+        .sample_at(used, limit, Instant::now(), |who| {
+            service.current(who).is_ok() && priority(service, who)
+        });
 }
 
 fn trim() {
@@ -237,17 +265,27 @@ fn way_in(route: &str) -> bool {
         .any(|end| route.ends_with(end))
 }
 
-/// Who sends a request, as it proves: a session, a daemon's token, or the lease in the address of a
-/// screen and its files, which load without the page's cookie.
-async fn identify(service: &Service, path: &str, headers: &HeaderMap) -> Result<Identity, Reject> {
+/// Who sends a request, as it proves, and whether it comes from the team or a guest of theirs. The
+/// proof is a session, a daemon's token, or the lease in the address of a screen and its files, which
+/// load without the page's cookie. A screen's code reads that address and may send it anywhere: only
+/// on a member's share does the lease speak for its reader.
+async fn identify(
+    service: &Service,
+    path: &str,
+    headers: &HeaderMap,
+) -> Result<(Identity, bool), Reject> {
     let mut path = path.split('/').skip(3);
     if let (Some(share), Some("render"), Some(token)) = (path.next(), path.next(), path.next())
         && let Some(reader) = service.renders.identity(share, token)
     {
         service.current(&reader)?;
-        return Ok(reader);
+        let owner = service.share(share)?.owner.email;
+        let team = service.member(&owner) && priority(service, &reader);
+        return Ok((reader, team));
     }
-    service.viewer_identity(headers).await
+    let sender = service.viewer_identity(headers).await?;
+    let team = priority(service, &sender);
+    Ok((sender, team))
 }
 
 /// Under pressure, lets in the team, its guests and whoever is on their way in. At any time, reads the
@@ -268,18 +306,20 @@ pub(super) async fn admit(
         Err(refusal) if bodied && !way_in => return refusal.into_response(),
         Err(_) => None,
     };
-    let protected = sender.as_ref().is_some_and(|who| priority(&service, who));
+    let unknown = sender.is_none();
+    let team = sender.and_then(|(who, team)| team.then_some(who));
+    let protected = team.is_some();
     let connection = request
         .extensions()
         .get::<ConnectInfo<MeterHandle>>()
         .map(|info| info.0.0.clone())
         .filter(|_| pressure.limit.load(SeqCst) != 0);
     if let Some(connection) = &connection {
-        connection.load.protect(protected);
+        connection.load.protect(team);
         pressure.track(connection);
     }
     // A daemon older than 1.0.3 says who it is in its first message alone.
-    let unsaid = sender.is_none() && route.ends_with("/daemon");
+    let unsaid = unknown && route.ends_with("/daemon");
     if pressure.busy.load(SeqCst) && !(protected || way_in || unsaid) {
         return Reject(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -290,11 +330,11 @@ pub(super) async fn admit(
     if !bodied || protected {
         return next.run(request).await;
     }
-    let most = sender.map_or(UNKNOWN_BODY, |_| MAX_JSON);
+    let most = if unknown { UNKNOWN_BODY } else { MAX_JSON };
     let size = request.body().size_hint().upper().unwrap_or(u64::MAX);
     let arrival = connection
         .as_ref()
-        .map(|c| pressure.arrive(c, size.min(most as u64)));
+        .map(|c| pressure.arrive(c, size.min(most as u64), unknown));
     // A file goes to the disk as it arrives, within its sender's own allowance.
     if request.method() == Method::PUT {
         return next.run(request).await;
@@ -376,26 +416,29 @@ mod tests {
         let load = &meter.load;
         assert!(load.reading(&Context::from_waker(&waiting(&reader))));
         assert!(load.writing(&Context::from_waker(&waiting(&writer))));
-        pressure.sample(81, 100);
+        pressure.sample_at(81, 100, Instant::now(), |_| true);
         assert!(reader.0.load(SeqCst) && writer.0.load(SeqCst));
     }
 
     #[test]
-    fn lasting_pressure_closes_requests_still_arriving_first_then_the_oldest() {
+    fn lasting_pressure_closes_requests_of_someone_unknown_first_then_the_oldest() {
         const MB: u64 = 1024 * 1024;
         let pressure = Pressure::default();
         let open = connections(&pressure, 8);
-        open[0].load.protect(true);
+        open[0]
+            .load
+            .protect(Some(Identity::new("carol@example.com", None)));
         // The proxy gives an old connection to someone who just came.
         pressure.track(&open[1]);
         let start = Instant::now();
         let sample = |used, ms| {
             let now = start + Duration::from_millis(ms);
-            pressure.sample_at(used * MB, 100 * MB, now);
+            pressure.sample_at(used * MB, 100 * MB, now, |_| true);
             closed(&open)
         };
         assert!(sample(64, 0).is_empty() && !pressure.busy.load(SeqCst));
-        let _arriving = [4, 5].map(|i| pressure.arrive(&open[i], 0));
+        let _arriving = [(4, true), (5, true), (6, false)]
+            .map(|(i, unknown)| pressure.arrive(&open[i], 0, unknown));
         assert!(sample(65, 250).is_empty() && pressure.busy.load(SeqCst));
         assert!(sample(79, 3_249).is_empty());
         assert_eq!(sample(65, 3_250), [4, 5]);
@@ -412,24 +455,47 @@ mod tests {
     }
 
     #[test]
-    fn requests_still_arriving_share_an_eighth_of_the_limit_and_the_oldest_give_way() {
+    fn someone_no_longer_of_the_team_or_its_guests_closes_like_anyone_else() {
         let pressure = Pressure::default();
-        pressure.sample(0, 8 * 4 * (WEIGHT + 1000));
-        let open = connections(&pressure, 6);
+        let open = connections(&pressure, 2);
+        for (connection, email) in open.iter().zip(["carol@example.com", "bob@client.org"]) {
+            connection.load.protect(Some(Identity::new(email, None)));
+        }
+        let sample = |left: &str| {
+            pressure.sample_at(90, 100, Instant::now(), |who| who.email != left);
+            closed(&open)
+        };
+        assert!(sample("").is_empty());
+        assert_eq!(sample("bob@client.org"), [1]);
+    }
+
+    #[test]
+    fn requests_still_arriving_share_an_eighth_of_the_limit_and_someone_unknown_gives_way_first() {
+        let pressure = Pressure::default();
+        pressure.sample_at(0, 8 * 4 * (WEIGHT + 1000), Instant::now(), |_| true);
+        let open = connections(&pressure, 9);
         let mut arrivals: VecDeque<Arrival> = VecDeque::new();
-        for connection in &open[..4] {
-            arrivals.push_back(pressure.arrive(connection, 1000));
+        let arrive = |i: usize, unknown| pressure.arrive(&open[i], 1000, unknown);
+        for (i, unknown) in [(0, false), (1, true), (2, true), (3, false)] {
+            arrivals.push_back(arrive(i, unknown));
         }
         assert!(closed(&open).is_empty());
         // One arrived whole: its place is free.
-        arrivals.remove(1);
-        arrivals.push_back(pressure.arrive(&open[4], 1000));
+        arrivals.remove(3);
+        arrivals.push_back(arrive(4, false));
         assert!(closed(&open).is_empty());
-        arrivals.push_back(pressure.arrive(&open[5], 1000));
-        assert_eq!(closed(&open), [0]);
+        arrivals.push_back(arrive(5, false));
+        assert_eq!(closed(&open), [1]);
+        arrivals.push_back(arrive(6, true));
+        assert_eq!(closed(&open), [1, 2]);
+        arrivals.push_back(arrive(7, false));
+        assert_eq!(closed(&open), [1, 2, 6]);
+        // No one unknown before it: whoever signs in now still gets in.
+        arrivals.push_back(arrive(8, true));
+        assert_eq!(closed(&open), [0, 1, 2, 6]);
         // One that takes all the room is alone there, and still arrives.
-        arrivals.push_back(pressure.arrive(&open[1], u64::from(u32::MAX)));
-        assert_eq!(closed(&open), [0, 2, 3, 4, 5]);
+        arrivals.push_back(pressure.arrive(&open[3], u64::from(u32::MAX), false));
+        assert_eq!(closed(&open), [0, 1, 2, 4, 5, 6, 7, 8]);
         arrivals.clear();
         assert!(pressure.arriving.lock().unwrap().is_empty());
     }

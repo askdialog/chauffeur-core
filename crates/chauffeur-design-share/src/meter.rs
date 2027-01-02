@@ -68,7 +68,8 @@ impl MeterHandle {
     /// It said who it is. A member sends what they want; anyone else waits for room for each
     /// message of up to `mb`.
     pub(crate) fn known(&self, service: &Arc<Service>, identity: &Identity, mb: u32) {
-        self.0.load.protect(priority(service, identity));
+        let team = priority(service, identity).then(|| identity.clone());
+        self.0.load.protect(team);
         self.0.since.store(0, Ordering::Relaxed);
         let member = identity.hd.is_some() && identity.hd == service.config.member_domain;
         let (service, identity) = (service.clone(), identity.clone());
@@ -483,7 +484,7 @@ mod tests {
         let copy = pool.clone();
         *handle.0.ask.lock().unwrap() = Some(Arc::new(move || {
             let copy = copy.clone();
-            Box::pin(async move { Some(Some((copy.acquire_owned().await.unwrap(), None))) })
+            Box::pin(async move { Some(Some(vec![copy.acquire_owned().await.unwrap()])) })
         }));
         assert_eq!(pool.available_permits(), 1);
         handle.0.since.store(FREE + 1, Ordering::Relaxed);

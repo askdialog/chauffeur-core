@@ -649,8 +649,8 @@ pub async fn user_socket(
     };
 
     if let Some(m) = meter {
-        m.0.load
-            .protect(crate::pressure::priority(&service, &identity));
+        let team = crate::pressure::priority(&service, &identity).then(|| identity.clone());
+        m.0.load.protect(team);
     }
     drop(first);
     drop(room);

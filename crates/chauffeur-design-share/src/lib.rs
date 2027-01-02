@@ -114,12 +114,15 @@ const DISK_KEPT: u64 = 2 * 1024 * MB;
 /// What the daemons that have not said who they are yet may make the service hold, together.
 const UNKNOWN_MB: usize = 96;
 const OUTSIDE_MB: usize = 96;
+/// What the shares of people outside the team take to be read, together.
 const READING_MB: usize = 64;
+/// What one account takes of it: four discussions at their largest, and room left for others.
+const READER_MB: usize = 16;
 /// A JSON body, at most: a file and a preview are read on their own.
 const MAX_JSON: usize = 128 * 1024;
 /// What a page hears at once, at most: past it, it reads the share again.
 const MAX_UPDATE: usize = 256 * 1024;
-type Room = (OwnedSemaphorePermit, Option<OwnedSemaphorePermit>);
+type Room = Vec<OwnedSemaphorePermit>;
 /// How long such a daemon waits for its turn.
 const ROOM_TIMEOUT: Duration = Duration::from_secs(5);
 /// A reader's largest message: a comment with its passage.
@@ -251,8 +254,11 @@ pub struct Service {
     pages: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     discussions: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     outside_mb: Arc<Semaphore>,
-    /// What is being read of the shares of owners who are not members.
+    /// What is being read of the shares of owners who are not members, and by each account.
     reading_mb: Arc<Semaphore>,
+    readers: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
+    /// Held to read one of those shares larger than an account's part.
+    large_read: Arc<Semaphore>,
     accounts: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     unknown_mb: Arc<Semaphore>,
 }
@@ -348,6 +354,8 @@ impl Service {
             discussions: Mutex::default(),
             outside_mb: Arc::new(Semaphore::new(OUTSIDE_MB)),
             reading_mb: Arc::new(Semaphore::new(READING_MB)),
+            readers: Mutex::default(),
+            large_read: Arc::new(Semaphore::new(1)),
             unknown_mb: Arc::new(Semaphore::new(UNKNOWN_MB)),
         })
     }
@@ -530,10 +538,9 @@ impl Service {
                 return self.account_room(&identity, mb).await;
             }
         }
-        Ok(Some((
+        Ok(Some(vec![
             Self::reserve(self.unknown_mb.clone(), mb).await?,
-            None,
-        )))
+        ]))
     }
 
     fn pool(
@@ -558,26 +565,32 @@ impl Service {
             return Ok(None);
         }
         let pool = Self::pool(&self.accounts, &identity.email, 64);
-        Ok(Some((Self::reserve(pool, mb).await?, None)))
+        Ok(Some(vec![Self::reserve(pool, mb).await?]))
     }
 
     /// A place to read `owner`'s share. What a member shares only counts against its reader:
-    /// strangers never keep a guest of the team waiting.
+    /// strangers never keep a guest of the team waiting. Nor does one account keep everyone else
+    /// waiting: it takes a part of the room at most. Shares larger than that part are read one at a
+    /// time.
     async fn reading_room(
         &self,
         identity: &Identity,
         owner: &str,
         mb: u32,
     ) -> Result<Option<Room>, Reject> {
-        let Some((account, _)) = self.own_room(identity, mb).await? else {
+        let Some(mut room) = self.own_room(identity, mb).await? else {
             return Ok(None);
         };
-        let shared = if self.member(owner) {
-            None
-        } else {
-            Some(Self::reserve(self.reading_mb.clone(), mb).await?)
-        };
-        Ok(Some((account, shared)))
+        if !self.member(owner) {
+            let part = mb.min(READER_MB as u32);
+            let pool = Self::pool(&self.readers, &identity.email, READER_MB);
+            room.push(Self::reserve(pool, part).await?);
+            if mb > part {
+                room.push(Self::reserve(self.large_read.clone(), 1).await?);
+            }
+            room.push(Self::reserve(self.reading_mb.clone(), part).await?);
+        }
+        Ok(Some(room))
     }
 
     async fn snapshot_room(
@@ -620,9 +633,10 @@ impl Service {
             return Ok(None);
         }
         let pool = Self::pool(&self.accounts, &identity.email, 64);
-        let account = Self::reserve(pool, mb).await?;
-        let shared = Some(Self::reserve(self.outside_mb.clone(), mb).await?);
-        Ok(Some((account, shared)))
+        Ok(Some(vec![
+            Self::reserve(pool, mb).await?,
+            Self::reserve(self.outside_mb.clone(), mb).await?,
+        ]))
     }
 
     async fn reserve(pool: Arc<Semaphore>, mb: u32) -> Result<OwnedSemaphorePermit, Reject> {
@@ -2262,7 +2276,7 @@ mod tests {
         use axum::serve::Listener;
         let listener = meter::MeteredListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = listener.local_addr().unwrap();
-        s.pressure.sample(0, 100 * MB);
+        pressure::sample(s, 0, 100 * MB);
         let app = s
             .router()
             .into_make_service_with_connect_info::<meter::MeterHandle>();
@@ -2270,13 +2284,55 @@ mod tests {
         address
     }
 
+    type Socket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn connect(
+        address: std::net::SocketAddr,
+        path: &str,
+        header: &'static str,
+        value: &str,
+    ) -> Result<Socket, String> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let url = format!("ws://{address}/v1/{path}");
+        let mut request = url.into_client_request().unwrap();
+        request.headers_mut().insert(header, value.parse().unwrap());
+        let connected = tokio_tungstenite::connect_async(request).await;
+        connected.map(|(ws, _)| ws).map_err(|e| e.to_string())
+    }
+
+    /// A daemon from before 1.0.3: it says who it is in its first message alone.
+    async fn daemon(address: std::net::SocketAddr, path: &str, email: &str) -> Socket {
+        use futures_util::{SinkExt, StreamExt};
+        let mut ws = connect(address, &format!("{path}/daemon"), "origin", "null")
+            .await
+            .unwrap();
+        let token = format!("dev:{email}");
+        let hello = serde_json::json!({"type": "hello", "id_token": token, "version": 1});
+        ws.send(hello.to_string().into()).await.unwrap();
+        assert!(ws.next().await.unwrap().unwrap().is_text(), "{path}");
+        ws
+    }
+
+    /// Whether the service still answers on this connection.
+    async fn answers(ws: &mut Socket) -> bool {
+        use futures_util::{SinkExt, StreamExt};
+        let _ = ws
+            .send(tokio_tungstenite::tungstenite::Message::Ping(Bytes::new()))
+            .await;
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+            match next.expect("an answer or an end") {
+                Some(Ok(message)) if message.is_pong() => return true,
+                Some(Ok(_)) => {}
+                _ => return false,
+            }
+        }
+    }
+
     #[tokio::test]
     async fn idle_daemons_hold_no_room_and_under_pressure_the_team_s_come_in_and_stay() {
-        use futures_util::{SinkExt, StreamExt};
-        use tokio_tungstenite::{
-            connect_async,
-            tungstenite::{Message, client::IntoClientRequest},
-        };
         let (_dir, s) = service(Auth::InsecureDev);
         for (owner, design, workspace) in [
             ("user@example.com", "ab", "cd"),
@@ -2291,26 +2347,13 @@ mod tests {
                 .create_workspace_share(workspace, &owner, "Workspace", &[], None, 1)
                 .unwrap();
         }
-        let base = format!("ws://{}/v1", served(&s).await);
-        // Before 1.0.3, a daemon says who it is in its first message alone.
-        let listen = async |path: &str, email: &str| {
-            let (mut ws, _) = connect_async(format!("{base}/{path}/daemon"))
-                .await
-                .unwrap();
-            let token = format!("dev:{email}");
-            let hello = serde_json::json!({"type": "hello", "id_token": token, "version": 1});
-            ws.send(Message::Text(hello.to_string().into()))
-                .await
-                .unwrap();
-            assert!(ws.next().await.unwrap().unwrap().is_text(), "{path}");
-            ws
-        };
+        let address = served(&s).await;
         let (mut team, mut outside) = (Vec::new(), Vec::new());
         for path in ["mentions", "shares/ab", "workspace-shares/cd"] {
-            team.push(listen(path, "user@example.com").await);
+            team.push(daemon(address, path, "user@example.com").await);
         }
         for path in ["mentions", "shares/ef", "workspace-shares/gh"] {
-            outside.push(listen(path, "user@gmail.com").await);
+            outside.push(daemon(address, path, "user@gmail.com").await);
         }
         assert_eq!(s.outside_mb.available_permits(), OUTSIDE_MB);
         assert_eq!(s.unknown_mb.available_permits(), UNKNOWN_MB);
@@ -2320,34 +2363,48 @@ mod tests {
         );
 
         for _ in &outside {
-            s.pressure.sample(82 * MB, 100 * MB);
+            pressure::sample(&s, 82 * MB, 100 * MB);
         }
-        let soon = Duration::from_secs(2);
         for ws in &mut outside {
-            while let Some(Ok(_)) = tokio::time::timeout(soon, ws.next()).await.unwrap() {}
+            assert!(!answers(ws).await);
         }
-        team.push(listen("mentions", "colleague@example.com").await);
+        team.push(daemon(address, "mentions", "colleague@example.com").await);
         for ws in &mut team {
-            ws.send(Message::Ping(Vec::new().into())).await.unwrap();
-            loop {
-                let next = tokio::time::timeout(soon, ws.next()).await.unwrap();
-                if next.unwrap().unwrap().is_pong() {
-                    break;
-                }
-            }
+            assert!(answers(ws).await);
         }
-        let mut stranger = format!("{base}/mentions/daemon")
-            .into_client_request()
+        let stranger = "Bearer dev:user@gmail.com";
+        let refused = connect(address, "mentions/daemon", "authorization", stranger).await;
+        assert!(refused.unwrap_err().contains("503"));
+    }
+
+    #[tokio::test]
+    async fn a_guest_taken_off_or_signed_out_loses_their_protection_on_open_connections() {
+        let (_dir, s) = service(Auth::InsecureDev);
+        let owner = s.identity_from_token("dev:user@example.com").await.unwrap();
+        let (listener, reader) = ("listener@example.org", "reader@example.org");
+        let named = [listener.to_string(), reader.to_string()];
+        s.store
+            .create_share("ab", &owner.author(), "Design", &named, None, 1)
             .unwrap();
-        let bearer = "Bearer dev:user@gmail.com".parse().unwrap();
-        stranger.headers_mut().insert("authorization", bearer);
-        assert!(
-            connect_async(stranger)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("503")
-        );
+        let address = served(&s).await;
+        let session = s.sessions.issue(&Identity::new(reader, None), None);
+        let mut listening = daemon(address, "mentions", listener).await;
+        let mut page = connect(address, "shares/ab/reviewer", "cookie", &session)
+            .await
+            .unwrap();
+        let pressed = || (0..2).for_each(|_| pressure::sample(&s, 82 * MB, 100 * MB));
+        pressed();
+        assert!(answers(&mut listening).await && answers(&mut page).await);
+
+        s.store
+            .update_share("ab", None, Some(&named[1..]), None)
+            .unwrap();
+        pressed();
+        assert!(!answers(&mut listening).await && answers(&mut page).await);
+        let signed_in = s.sessions.identity(Some(&session)).unwrap();
+        s.store.sign_out(&signed_in).unwrap();
+        pressed();
+        assert!(!answers(&mut page).await);
     }
 
     #[tokio::test]
@@ -2362,7 +2419,7 @@ mod tests {
         }
         let address = served(&s).await;
         // An eighth of this is room for one request.
-        s.pressure.sample(0, 8 * 64 * 1024);
+        pressure::sample(&s, 0, 8 * 64 * 1024);
         let soon = Duration::from_secs(2);
         // An upload whose bytes the service waits for.
         let begin = async |share: &str, owner: &str| {
@@ -2388,6 +2445,34 @@ mod tests {
             read.unwrap().unwrap();
             assert_eq!(&answer, b"HTTP/1.1 204");
         }
+    }
+
+    #[tokio::test]
+    async fn one_account_s_slow_reads_leave_everyone_else_room_to_read() {
+        let (_dir, s) = service(Auth::InsecureDev);
+        let read = async |reader: &str, mb| {
+            let reader = Identity::new(reader, None);
+            let room = s.reading_room(&reader, "author@gmail.com", mb);
+            tokio::time::timeout(Duration::from_millis(50), room).await
+        };
+        // Discussions at their largest, never read to the end.
+        let mut slow = Vec::new();
+        while let Ok(room) = read("alone@gmail.com", 4).await {
+            slow.push(room.unwrap());
+        }
+        assert_eq!(slow.len(), 4);
+        let mut others = Vec::new();
+        for reader in ["ann@gmail.com", "ben@gmail.com", "cleo@gmail.com"] {
+            for _ in 0..4 {
+                others.push(read(reader, 4).await.unwrap().unwrap());
+            }
+        }
+        // A share larger than that part is still read, and only keeps another such one waiting.
+        slow.clear();
+        let _large = read("alone@gmail.com", 64).await.unwrap().unwrap();
+        others.clear();
+        assert!(read("ann@gmail.com", 17).await.is_err());
+        assert!(read("ann@gmail.com", 16).await.is_ok());
     }
 
     #[tokio::test]
@@ -2456,10 +2541,12 @@ mod tests {
             format!("/v1/shares/{share}/render/{lease}/home.html")
         };
         let (theirs, strangers) = (screen("ab", &guest), screen("ef", &stranger));
+        // What a stranger's screen shown to a member reads of its own address, and sends elsewhere.
+        let lent = screen("ef", &member);
 
         // Strangers also fill what their own shares have to be read.
         let _reads = s.reading_mb.clone().acquire_many_owned(64).await.unwrap();
-        s.pressure.sample(67 * MB, 100 * MB);
+        pressure::sample(&s, 67 * MB, 100 * MB);
         for (path, header, value) in [
             (
                 "/v1/shares",
@@ -2491,6 +2578,7 @@ mod tests {
                 "Bearer dev:author@gmail.com",
             ),
             (&strangers, "origin", "null"),
+            (&lent, "origin", "null"),
         ] {
             let refused = get(path, header, value).await;
             assert_eq!(
@@ -2549,7 +2637,7 @@ mod tests {
             assert_eq!(request.send().await.unwrap().status(), status, "{path}");
         }
 
-        s.pressure.sample(64 * MB, 100 * MB);
+        pressure::sample(&s, 64 * MB, 100 * MB);
         assert_eq!(get("/v1/shares/ab/snapshot", "origin", "null").await.0, 401);
     }
 
