@@ -100,17 +100,27 @@ test("the first answer that fails ends it, whatever it was asked", async () => {
   expect(later.shown).toEqual(["Open a"]);
 });
 
-test("an answer more than five seconds late ends it, and is not shown", async () => {
-  const { asked, shown, at, answers } = dictation();
+test("an answer more than five seconds late ends it, and is not shown, whether or not the microphone told of a level meanwhile", async () => {
+  for (const heard of [[11_000, 11_081], []]) {
+    const { asked, shown, at, answers } = dictation();
+    await answers("");
+    await at(1000);
+    setSystemTime(START + 6000);
+    await answers("Just in time");
+    await at(6080);
+    expect(asked).toHaveLength(3);
+    for (const ms of heard) await at(ms);
+    setSystemTime(START + 11_090);
+    await answers("Too late");
+    await at(13_000);
+    expect(asked).toHaveLength(3);
+    expect(shown).toEqual(["Just in time"]);
+  }
+
+  // So does a model that took as long to get ready.
+  const { asked, at, answers } = dictation();
+  setSystemTime(START + 5010);
   await answers("");
-  await at(1000);
-  await at(6000);
-  await answers("Just in time");
-  await at(6080);
-  expect(asked).toHaveLength(3);
-  await at(11_160);
-  await answers("Too late");
-  await at(13_000);
-  expect(asked).toHaveLength(3);
-  expect(shown).toEqual(["Just in time"]);
+  await at(6100);
+  expect(asked).toEqual([""]);
 });

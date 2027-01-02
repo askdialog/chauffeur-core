@@ -30,11 +30,16 @@ export function livePreview({ read, ask, show }: {
   let settled = "";
   let from = 0;
   const end = () => { over = true; };
-  ask({ audio: "" }).then(() => { waiting = false; }).catch(end);
+  /** An answer is there: whether it is in time, or the last one. */
+  const inTime = () => {
+    waiting = false;
+    over ||= Date.now() - asked > LATE_MS;
+    return !over;
+  };
+  ask({ audio: "" }).then(inTime).catch(end);
   const question = async () => {
     const answer = await ask({ audio: await read(from) });
-    if (over) return;
-    waiting = false;
+    if (!inTime()) return;
     if (answer.settled) {
       settled = follows(settled, answer.settled.text.trim());
       from += answer.settled.samples;
@@ -43,11 +48,9 @@ export function livePreview({ read, ask, show }: {
   };
   return (since) => {
     const now = Date.now();
-    if (waiting) over ||= now - asked > LATE_MS;
-    else if (!over && now - Math.max(asked, since) >= EVERY_MS) {
-      asked = now;
-      waiting = true;
-      question().catch(end);
-    }
+    if (waiting || over || now - Math.max(asked, since) < EVERY_MS) return;
+    asked = now;
+    waiting = true;
+    question().catch(end);
   };
 }
